@@ -8,11 +8,61 @@ if {[llength $uvhs_ddr_cell] != 1} {
     error "expected one UVHS DUT DDR instance, got [llength $uvhs_ddr_cell]"
 }
 
+set uvhs_part_platform [string toupper [uvhs::env_or_default UVHS_PLATFORM U2.2]]
+if {$uvhs_part_platform eq "V1"} {
+    # V1 (VP1902): on-board axi2ddr_noc uses NoC DDRMC without an FMC connector.
+    set uvhs_keep_fpgas [uvhs::v1_keep_fpgas]
+    if {[llength $uvhs_keep_fpgas] == 1} {
+        set uvhs_v1_target [lindex $uvhs_keep_fpgas 0]
+        create_fpga -name $uvhs_v1_target -cells [get_cells .] -update
+        if {![regexp {\.(f[0-9]+)$} $uvhs_v1_target -> fpga_diff_flash_fpga]} {
+            error "unexpected V1 target FPGA name: $uvhs_v1_target"
+        }
+        puts "INFO: UVHS V1 single-FPGA partition: all cells placed on $uvhs_v1_target (flash FPGA=$fpga_diff_flash_fpga)"
+    } else {
+        set uvhs_v1_mem_fpga [expr {[lsearch -exact $uvhs_keep_fpgas b0.f3] >= 0 ? "b0.f3" : [lindex $uvhs_keep_fpgas 0]}]
+        if {[lsearch -exact $uvhs_keep_fpgas b0.f2] >= 0 && $uvhs_v1_mem_fpga ne "b0.f2"} {
+            set uvhs_v1_host_fpga b0.f2
+        } else {
+            foreach uvhs_fpga $uvhs_keep_fpgas {
+                if {$uvhs_fpga ne $uvhs_v1_mem_fpga} {
+                    set uvhs_v1_host_fpga $uvhs_fpga
+                    break
+                }
+            }
+        }
+        set uvhs_v1_mem_cells [list $uvhs_ddr_cell]
+        foreach name {
+            core_def/CFG_AXI_bridge_i
+            core_def/U_UVHS_FLASH_GBUS
+            core_def/U_SYS_CFG
+            core_def/u_rom
+        } {
+            set m [get_cells -quiet $name]
+            if {[llength $m] == 1} { lappend uvhs_v1_mem_cells [lindex $m 0] }
+        }
+        create_fpga -name $uvhs_v1_mem_fpga -cells $uvhs_v1_mem_cells
+        set uvhs_v1_host_cells [get_cells -quiet core_def/U_GBUS_HOST]
+        if {[llength $uvhs_v1_host_cells]} {
+            create_fpga -name $uvhs_v1_host_fpga -cells $uvhs_v1_host_cells
+        }
+        if {![regexp {\.(f[0-9]+)$} $uvhs_v1_mem_fpga -> fpga_diff_flash_fpga]} {
+            error "unexpected V1 memory FPGA name: $uvhs_v1_mem_fpga"
+        }
+        puts "INFO: UVHS V1 multi-FPGA partition: mem=$uvhs_v1_mem_fpga host=$uvhs_v1_host_fpga (flash FPGA=$fpga_diff_flash_fpga)"
+    }
+    unset -nocomplain uvhs_part_platform uvhs_ddr_cell uvhs_keep_fpgas uvhs_fpga \
+        uvhs_v1_target uvhs_v1_mem_fpga uvhs_v1_host_fpga uvhs_v1_mem_cells \
+        uvhs_v1_host_cells name m
+    return
+}
+
 # Keep the XiangShan memory and configuration paths with the user DDR. Keep the
 # core and DiffTest host path with XDMA. UART pins remain on the physical F1
 # daughter card.
 set uvhs_f0_cells $uvhs_ddr_cell
 set uvhs_hostif [string toupper [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]]
+set uvhs_part_no_diff [uvhs::env_or_default NO_DIFF 0]
 # The LLC wrapper name depends on the XiangShan configuration: external-LLC
 # builds instantiate chi_extllc_opt, while the default OpenLLC build uses
 # chi_openllc_opt. Keep the variable root separate from the shared memory path
@@ -72,31 +122,34 @@ set uvhs_config_path_names {
 }
 set uvhs_host_path_names {
     core_def/U_CPU_TOP/u_XSTop/soc/core_with_l2
-    core_def/U_CPU_TOP/u_XSTop/endpoint
-    core_def/U_CPU_TOP/u_XSTop/difftest_cfg
-    core_def/U_CPU_TOP/u_XSTop/difftest_host
-    core_def/U_CPU_TOP/u_XSTop/difftest_memCtrl
     core_def/U_CPU_TOP/u_XSTop/soc/time_sink
 }
-if {$uvhs_hostif eq "XDMA"} {
-    lappend uvhs_host_path_names core_def/xdma_ep_i
-} elseif {$uvhs_hostif eq "GBUS"} {
-    # Keep the protected GBus endpoints, AXI-stream H2C converter, and
-    # dual-slot C2H engine together with the CPU host path on F2.
-    # HostEndpoint and DifftestMemCtrl already cross into difftest_pcie_clock
-    # (gbus_host_clk) internally.
-    set uvhs_gbus_host_path_names {\
-        core_def/u_gbus_clk_wiz \
-        core_def/U_GBUS_HOST/U_GBUS_CONFIG_BRIDGE \
-        core_def/U_GBUS_HOST/difftest_cfg_axilite_cdc \
-        core_def/U_GBUS_HOST/U_GBUS_GENERALBD \
-        core_def/U_GBUS_HOST/U_GBUS_GENERAL_BUS \
-        core_def/U_GBUS_HOST/U_GBUS_C2H_DMA \
-        core_def/U_GBUS_HOST/U_GBUS_H2C_AXIS}
-    set uvhs_host_path_names \
-        [concat $uvhs_host_path_names $uvhs_gbus_host_path_names]
-} else {
-    error "unsupported DIFFTEST_HOSTIF: $uvhs_hostif"
+if {$uvhs_part_no_diff != 1} {
+    lappend uvhs_host_path_names \
+        core_def/U_CPU_TOP/u_XSTop/endpoint \
+        core_def/U_CPU_TOP/u_XSTop/difftest_cfg \
+        core_def/U_CPU_TOP/u_XSTop/difftest_host \
+        core_def/U_CPU_TOP/u_XSTop/difftest_memCtrl
+    if {$uvhs_hostif eq "XDMA"} {
+        lappend uvhs_host_path_names core_def/xdma_ep_i
+    } elseif {$uvhs_hostif eq "GBUS"} {
+        # Keep the protected GBus endpoints, AXI-stream H2C converter, and
+        # dual-slot C2H engine together with the CPU host path on F2.
+        # HostEndpoint and DifftestMemCtrl already cross into difftest_pcie_clock
+        # (gbus_host_clk) internally.
+        set uvhs_gbus_host_path_names {\
+            core_def/u_gbus_clk_wiz \
+            core_def/U_GBUS_HOST/U_GBUS_CONFIG_BRIDGE \
+            core_def/U_GBUS_HOST/difftest_cfg_axilite_cdc \
+            core_def/U_GBUS_HOST/U_GBUS_GENERALBD \
+            core_def/U_GBUS_HOST/U_GBUS_GENERAL_BUS \
+            core_def/U_GBUS_HOST/U_GBUS_C2H_DMA \
+            core_def/U_GBUS_HOST/U_GBUS_H2C_AXIS}
+        set uvhs_host_path_names \
+            [concat $uvhs_host_path_names $uvhs_gbus_host_path_names]
+    } else {
+        error "unsupported DIFFTEST_HOSTIF: $uvhs_hostif"
+    }
 }
 set uvhs_xiangshan_cell [get_cells -quiet {core_def/U_CPU_TOP/u_XSTop}]
 if {[llength $uvhs_xiangshan_cell] == 1} {
@@ -193,7 +246,7 @@ if {[llength $uvhs_xiangshan_cell] == 1} {
     }
     set uvhs_memory_path_cells [concat $uvhs_memory_path_cells \
         $uvhs_nocmisc_f0_cells]
-    if {$uvhs_hostif eq "GBUS"} {
+    if {$uvhs_part_no_diff != 1 && $uvhs_hostif eq "GBUS"} {
         # XDMA is not instantiated.  Require the GBus host cells that stay on F2.
         set uvhs_missing_gbus_host_cells {}
         foreach uvhs_gbus_host_path_name $uvhs_gbus_host_path_names {
@@ -230,7 +283,7 @@ if {[llength $uvhs_xiangshan_cell] == 1} {
         error "expected one UVHS Flash generalBus instance, got [llength $uvhs_flash_gbus_cell]"
     }
     set uvhs_f0_cells [concat $uvhs_f0_cells $uvhs_config_path_cells]
-    if {$uvhs_hostif eq "GBUS"} {
+    if {$uvhs_part_no_diff != 1 && $uvhs_hostif eq "GBUS"} {
         set uvhs_gbus_host_cells {}
         set uvhs_missing_gbus_host_cells {}
         foreach uvhs_gbus_host_path_name $uvhs_gbus_host_path_names {
@@ -268,17 +321,19 @@ if {[info exists uvhs_config_path_cells]} {
     puts "INFO: constrain configuration path to b0.f0: $uvhs_config_path_cells"
 }
 if {[llength $uvhs_xiangshan_cell] == 1} {
-    set uvhs_clock_enable_net \
-        [get_nets -quiet {core_def/difftest_clock_gate_enable}]
-    if {[llength $uvhs_clock_enable_net] != 1} {
-        if {$uvhs_hostif eq "GBUS"} {
-            puts "WARNING: DiffTest clock-enable net is unavailable; skip explicit route"
+    if {$uvhs_part_no_diff != 1} {
+        set uvhs_clock_enable_net \
+            [get_nets -quiet {core_def/difftest_clock_gate_enable}]
+        if {[llength $uvhs_clock_enable_net] != 1} {
+            if {$uvhs_hostif eq "GBUS"} {
+                puts "WARNING: DiffTest clock-enable net is unavailable; skip explicit route"
+            } else {
+                error "expected one DiffTest clock-enable net, got [llength $uvhs_clock_enable_net]"
+            }
         } else {
-            error "expected one DiffTest clock-enable net, got [llength $uvhs_clock_enable_net]"
+            assign_route -signals $uvhs_clock_enable_net -path {b0.f2 b0.f0}
+            puts "INFO: constrain DiffTest clock enable to direct b0.f2-b0.f0 route"
         }
-    } else {
-        assign_route -signals $uvhs_clock_enable_net -path {b0.f2 b0.f0}
-        puts "INFO: constrain DiffTest clock enable to direct b0.f2-b0.f0 route"
     }
 
     set uvhs_syscnt_path core_def/U_CPU_TOP/u_XSTop/soc/nocMisc/syscnt
@@ -304,7 +359,7 @@ unset -nocomplain uvhs_ddr_cell uvhs_ddr_connector uvhs_flash_gbus_cell \
     uvhs_host_path_names uvhs_host_path_cells \
     uvhs_gbus_host_path_names uvhs_gbus_host_path_name \
     uvhs_gbus_host_path_cell uvhs_gbus_host_cells uvhs_missing_gbus_host_cells \
-    uvhs_hostif \
+    uvhs_part_platform uvhs_part_no_diff \
     uvhs_nocmisc_path uvhs_nocmisc_prefix uvhs_nocmisc_f0_anchors \
     uvhs_nocmisc_f2_children uvhs_nocmisc_direct_cells \
     uvhs_nocmisc_direct_names uvhs_nocmisc_f0_cells uvhs_nocmisc_f0_names \

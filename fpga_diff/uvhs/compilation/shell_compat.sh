@@ -2,19 +2,24 @@
 set -euo pipefail
 
 usage() {
-  echo "Usage: $0 wait-module MODULE_MAKEFILE | patch-pnr PNR_DIR | patch-signoff SIGNOFF_DIR" >&2
+  echo "Usage: $0 wait-module MODULE_MAKEFILE | patch-makefile FILE | patch-pnr PNR_DIR | patch-signoff SIGNOFF_DIR" >&2
   exit 2
 }
 
 patch_makefile() {
   local makefile=$1
+  local script_dir
+  local pv_compat
+  local uv_prefix
+  script_dir=$(cd -- "$(dirname -- "$(readlink -f -- "${BASH_SOURCE[0]}")")" && pwd)
+  pv_compat=$script_dir/patched_vivado_compat.sh
+  uv_prefix='(/[^[:space:]]*/bin/|\$\{?UV_ROOT\}?/bin/|\$\(UV_ROOT\)/bin/|)'
 
   sed -E -i \
     -e 's/until[[:space:]]+sh[[:space:]]+-c/until bash -c/' \
-    -e 's#(^|[[:space:]&;@])(/[^[:space:]]*/bin/uv_shell)([[:space:]])#\1bash \2\3#g' \
-    -e 's#(^|[[:space:]&;@])(uv_shell)([[:space:]])#\1bash \2\3#g' \
-    -e 's#(^|[[:space:]&;(@])(bash[[:space:]]+)+(/[^[:space:]]*/bin/uv_shell)#\1bash \3#g' \
-    -e 's#(^|[[:space:]&;(@])(bash[[:space:]]+)+(uv_shell)#\1bash \3#g' \
+    -e 's#(bash[[:space:]]+)*(/[^[:space:]]*/bin/|\$\{?UV_ROOT\}?/bin/|\$\(UV_ROOT\)/bin/)patched_vivado#'"$pv_compat"'#g' \
+    -e 's#(^|[[:space:]&;@])('"$uv_prefix"'(uv_shell|uvhs2_shell))([[:space:]])#\1bash \2\5#g' \
+    -e 's#(^|[[:space:]&;(@])(bash[[:space:]]+)+('"$uv_prefix"'(uv_shell|uvhs2_shell))#\1bash \3#g' \
     "$makefile"
 }
 
@@ -133,7 +138,7 @@ wait_for_module_makefile() {
   for ((attempt = 0; attempt < 12000; attempt++)); do
     if [[ -f $module_makefile ]]; then
       patch_makefile "$module_makefile"
-      grep -Eq 'bash[[:space:]]+([^[:space:]]*/)?uv_shell[[:space:]]' \
+      grep -Eq 'bash[[:space:]]+([^[:space:]]*/)?(uv_shell|uvhs2_shell)[[:space:]]' \
         "$module_makefile" || {
           echo "ERROR: failed to select Bash for $module_makefile" >&2
           exit 1
@@ -162,6 +167,7 @@ patch_pnr_scripts() {
   }
   while IFS= read -r -d '' wrapper; do
     sed -i '1s|^#!/bin/sh$|#!/bin/bash|' "$wrapper"
+    patch_makefile "$wrapper"
     head -n 1 "$wrapper" | grep -Fxq '#!/bin/bash' || {
       echo "ERROR: unsupported generated wrapper shell: $wrapper" >&2
       exit 1
@@ -196,6 +202,7 @@ patch_pnr_scripts() {
 [[ $# -eq 2 ]] || usage
 case $1 in
   wait-module) wait_for_module_makefile "$2" ;;
+  patch-makefile) patch_makefile "$2" ;;
   patch-pnr) patch_pnr_scripts "$2" ;;
   patch-signoff) patch_signoff_constraints "$2" ;;
   *) usage ;;

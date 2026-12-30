@@ -2,11 +2,14 @@ UVHS_ROOT_DIR := $(abspath $(dir $(lastword $(MAKEFILE_LIST)))/..)
 UVHS_COMPILATION_DIR := $(UVHS_ROOT_DIR)/uvhs/compilation
 UVHS_RUNTIME_DIR := $(UVHS_ROOT_DIR)/uvhs/runtime
 
+UVHS_PLATFORM ?= U2.2
+UVHS_V1_GLOBAL_CLOCKS ?= 14 15 16 17
 UVHS_TEMPLATE_DIR ?=
 UVHS_UVW_AXI4_TO_DDR4_SRC ?=
 DDR_ECC ?= 1
 # KMH is the XiangShan target; keep the larger CPU profile enabled by default.
-UVHS_PROBE_TCL ?= $(if $(filter kmh xiangshan,$(CPU)),$(UVHS_COMPILATION_DIR)/probe_kmh.tcl,$(UVHS_COMPILATION_DIR)/probe_ila.tcl)
+# NO_DIFF builds omit io_host_ila_trigger, so disable the default probe script.
+UVHS_PROBE_TCL ?= $(if $(filter 1,$(NO_DIFF)),,$(if $(filter kmh xiangshan,$(CPU)),$(UVHS_COMPILATION_DIR)/probe_kmh.tcl,$(UVHS_COMPILATION_DIR)/probe_ila.tcl))
 UVHS_PROBE_PATH := $(if $(strip $(UVHS_PROBE_TCL)),$(abspath $(UVHS_PROBE_TCL)),)
 UVHS_DDR_AXI_WIDTH := $(if $(filter nutshell,$(CPU)),64,256)
 UVHS_WORK_DIR := $(ENV_SCRIPTS_HOME)/$(PRJ_NAME)
@@ -14,7 +17,8 @@ UVHS_FILELIST := $(UVHS_WORK_DIR)/rtl/filelist.f
 
 UVHS_EXPORT_IP_FORCE ?= 0
 UVHS_EXPORT_IP_JOBS := $(if $(strip $(VIVADO_JOBS)),$(VIVADO_JOBS),8)
-UVHS_KEEP_FPGAS ?= b0.f0 b0.f1 b0.f2
+UVHS_KEEP_FPGAS ?= $(if $(filter V1,$(UVHS_PLATFORM)),b0.f3,b0.f0 b0.f1 b0.f2)
+UVHS_SHELL_BIN := $(if $(filter V1,$(UVHS_PLATFORM)),uvhs2_shell,uv_shell)
 UVHS_LUT_FILL_RATE ?= $(if $(filter kmh,$(CPU)),70,)
 UVHS_LUT6_FILL_RATE ?= $(if $(filter kmh,$(CPU)),35,)
 
@@ -46,8 +50,9 @@ UVHS_ILA_USDB := $(UVHS_ILA_OUTPUT_DIR)/UvData.usdb
 UVHS_ILA_VCD := $(UVHS_ILA_OUTPUT_DIR)/UvData.vcd
 
 UVHS_TOOL_ENV = \
-	PATH="$$UV_ROOT/bin:$$UV_ROOT/lib/venv3.8/bin:$$UV_ROOT/lib/gcc10.3/bin:$$PATH" \
+	PATH="$$UV_ROOT/bin:$$UV_ROOT/lib/venv3.8/bin:$$UV_ROOT/lib/gcc10.3/bin:$$PATH:/sbin:/usr/sbin" \
 	MAKEFLAGS="$${MAKEFLAGS:+$$MAKEFLAGS }SHELL=/bin/bash" \
+	UVHS_PLATFORM="$(UVHS_PLATFORM)" \
 	UVHS_RUNTIME_LIB_DIR="$(UVHS_RUNTIME_LIB_DIR)" \
 	UVHS_COMPAT_BIN="$(UVHS_COMPAT_BIN)" \
 	UVHS_TMCLK_CPU_RATIO="$(UVHS_TMCLK_CPU_RATIO)" \
@@ -58,6 +63,8 @@ UVHS_TOOL_ENV = \
 UVHS_FLOW_ENV = \
 	$(UVHS_TOOL_ENV) \
 	UVHS_FLOW=1 \
+	NO_DIFF="$(NO_DIFF)" \
+	UVHS_V1_GLOBAL_CLOCKS="$(UVHS_V1_GLOBAL_CLOCKS)" \
 	UVHS_PROBE_TCL="$(UVHS_PROBE_PATH)" \
 	XDMA_LINK_WIDTH="$(XDMA_LINK_WIDTH)" \
 	DIFFTEST_HOSTIF="$(DIFFTEST_HOSTIF)" \
@@ -80,28 +87,43 @@ uvhs_preflight: check_project_name
 			[[ -n "$${!variable:-}" ]] || { echo "ERROR: $$variable is not set" >&2; exit 1; }; \
 		done; \
 		[[ -n "$(CPU)" ]] || { echo "ERROR: CPU is not set" >&2; exit 1; }; \
+		case "$(UVHS_PLATFORM)" in U2.2|V1) ;; *) echo "ERROR: UVHS_PLATFORM must be U2.2 or V1" >&2; exit 1 ;; esac; \
+		if [[ "$(UVHS_PLATFORM)" == "V1" && "$(NO_DIFF)" != "1" && "$(DIFFTEST_HOSTIF)" == "XDMA" ]]; then \
+			echo "ERROR: UVHS_PLATFORM=V1 does not support DIFFTEST_HOSTIF=XDMA; use DIFFTEST_HOSTIF=GBUS or NO_DIFF=1" >&2; exit 1; \
+		fi; \
 		for command in bash python3 gzip ldconfig; do \
-			command -v "$$command" >/dev/null || { echo "ERROR: command not found: $$command" >&2; exit 1; }; \
+			PATH="$$PATH:/sbin:/usr/sbin" command -v "$$command" >/dev/null || { echo "ERROR: command not found: $$command" >&2; exit 1; }; \
 		done; \
 		for executable in \
-			"$$UV_ROOT/bin/uv_shell" "$$UV_ROOT/bin/uv_shell_exec" \
+			"$$UV_ROOT/bin/$(UVHS_SHELL_BIN)" "$$UV_ROOT/bin/uv_shell_exec" \
 			"$$UV_XILINX_VIVADO/bin/vivado" \
 			"$(UVHS_RUNTIME_DIR)/uv_shell_exec_compat.sh" \
 			"$(UVHS_COMPILATION_DIR)/shell_compat.sh" \
+			"$(UVHS_COMPILATION_DIR)/make_compat.sh" \
+			"$(UVHS_COMPILATION_DIR)/patched_vivado_compat.sh" \
 			"$(UVHS_COMPILATION_DIR)/prepare_ip.sh" \
 			"$(UVHS_ROOT_DIR)/tools/update_core_flist.sh"; do \
 			[[ -x "$$executable" ]] || { echo "ERROR: executable not found: $$executable" >&2; exit 1; }; \
 		done; \
 		for file in \
 			"$(UVHS_COMPILATION_DIR)/vivado_pre_opt.tcl" \
-			"$(UVHS_COMPILATION_DIR)/partition.tcl" \
-			"$(UVHS_TEMPLATE_DIR)/Makefile" \
-			"$(UVHS_TEMPLATE_DIR)/script/1B_4F_HGC_assemble.tcl"; do \
+			"$(UVHS_COMPILATION_DIR)/partition.tcl"; do \
 			[[ -f "$$file" ]] || { echo "ERROR: file not found: $$file" >&2; exit 1; }; \
 		done; \
-		for directory in "$(CORE_DIR)" "$(UVHS_TEMPLATE_DIR)/script" "$(UVHS_UVW_AXI4_TO_DDR4_SRC)"; do \
-			[[ -d "$$directory" ]] || { echo "ERROR: directory not found: $$directory" >&2; exit 1; }; \
-		done; \
+		[[ -d "$(CORE_DIR)" ]] || { echo "ERROR: directory not found: $(CORE_DIR)" >&2; exit 1; }; \
+		if [[ "$(UVHS_PLATFORM)" == "V1" ]]; then \
+			[[ -f "$(UVHS_COMPILATION_DIR)/assemble_v1.tcl" ]] || { \
+				echo "ERROR: file not found: $(UVHS_COMPILATION_DIR)/assemble_v1.tcl" >&2; exit 1; }; \
+		else \
+			for file in \
+				"$(UVHS_TEMPLATE_DIR)/Makefile" \
+				"$(UVHS_TEMPLATE_DIR)/script/1B_4F_HGC_assemble.tcl"; do \
+				[[ -f "$$file" ]] || { echo "ERROR: file not found: $$file" >&2; exit 1; }; \
+			done; \
+			for directory in "$(UVHS_TEMPLATE_DIR)/script" "$(UVHS_UVW_AXI4_TO_DDR4_SRC)"; do \
+				[[ -d "$$directory" ]] || { echo "ERROR: directory not found: $$directory" >&2; exit 1; }; \
+			done; \
+		fi; \
 		if [[ -n "$(UVHS_PROBE_PATH)" && ! -f "$(UVHS_PROBE_PATH)" ]]; then \
 			echo "ERROR: UVHS probe script not found: $(UVHS_PROBE_PATH)" >&2; exit 1; \
 		fi'
@@ -115,8 +137,14 @@ uvhs_prepare: uvhs_preflight
 		"$(UVHS_COMPAT_BIN)/python"
 	ln -sfn "$(UVHS_RUNTIME_DIR)/uv_shell_exec_compat.sh" \
 		"$(UVHS_COMPAT_BIN)/python3"
-	cp -a "$(UVHS_TEMPLATE_DIR)/script" "$(UVHS_WORK_DIR)/"
-	cp -f "$(UVHS_TEMPLATE_DIR)/Makefile" "$(UVHS_WORK_DIR)/Makefile"
+	ln -sfn "$(UVHS_COMPILATION_DIR)/make_compat.sh" \
+		"$(UVHS_COMPAT_BIN)/make"
+	if [ "$(UVHS_PLATFORM)" != "V1" ]; then \
+		cp -a "$(UVHS_TEMPLATE_DIR)/script" "$(UVHS_WORK_DIR)/"; \
+		cp -f "$(UVHS_TEMPLATE_DIR)/Makefile" "$(UVHS_WORK_DIR)/Makefile"; \
+	else \
+		rm -f "$(UVHS_WORK_DIR)/Makefile"; \
+	fi
 	mkdir -p "$(UVHS_WORK_DIR)/rtl/soc" "$(UVHS_WORK_DIR)/rtl/device/pcie"
 	$(UVHS_FLOW_ENV) bash "$(UVHS_COMPILATION_DIR)/prepare_ip.sh" \
 		"$(UVHS_ROOT_DIR)" "$(UVHS_WORK_DIR)" "$(CORE_DIR)" \
@@ -124,7 +152,7 @@ uvhs_prepare: uvhs_preflight
 		"$(UVHS_UVW_AXI4_TO_DDR4_SRC)" "$(UVHS_DDR_AXI_WIDTH)" "$(DDR_ECC)"
 
 uvhs_project: uvhs_prepare
-	DIFFTEST_HOSTIF="$(DIFFTEST_HOSTIF)" \
+	UVHS_PLATFORM="$(UVHS_PLATFORM)" NO_DIFF="$(NO_DIFF)" DIFFTEST_HOSTIF="$(DIFFTEST_HOSTIF)" \
 		bash "$(UVHS_ROOT_DIR)/tools/update_core_flist.sh" uvhs \
 		"$(CORE_DIR)" "$(UVHS_WORK_DIR)" "$(CPU)" "$(UVHS_FILELIST)" \
 		-- $(RTL_INCLUDE)
@@ -132,8 +160,8 @@ uvhs_project: uvhs_prepare
 uvhs_frontend: uvhs_project
 	bash -c 'set -euo pipefail; cd "$(UVHS_WORK_DIR)"; \
 		$(UVHS_FLOW_ENV) \
-		bash "$$UV_ROOT/bin/uv_shell" -bypass_vivado_version_check \
-		-s "$(UVHS_COMPILATION_DIR)/frontend_run.tcl" |& tee frontend_run.log; \
+		bash "$$UV_ROOT/bin/$(UVHS_SHELL_BIN)" -bypass_vivado_version_check \
+		-s "$(UVHS_COMPILATION_DIR)/frontend_run.tcl" < /dev/null |& tee frontend_run.log; \
 		grep -Fxq UVHS_FRONTEND_SUCCESS frontend_run.log'
 
 # Keep frontend and backend serialized even when the caller enables parallel make.
@@ -145,8 +173,8 @@ uvhs_bitstream: uvhs
 uvhs_backend:
 	bash -c 'set -euo pipefail; cd "$(UVHS_WORK_DIR)"; \
 		$(UVHS_FLOW_ENV) \
-		bash "$$UV_ROOT/bin/uv_shell" -bypass_vivado_version_check \
-		-s "$(UVHS_COMPILATION_DIR)/backend_run.tcl" |& tee backend_run.log; \
+		bash "$$UV_ROOT/bin/$(UVHS_SHELL_BIN)" -bypass_vivado_version_check \
+		-s "$(UVHS_COMPILATION_DIR)/backend_run.tcl" < /dev/null |& tee backend_run.log; \
 		grep -Fxq UVHS_BACKEND_SUCCESS backend_run.log'
 
 # The process that downloads the database must retain its runtime ownership.

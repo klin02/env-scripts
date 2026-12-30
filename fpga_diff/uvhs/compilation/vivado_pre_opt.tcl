@@ -114,11 +114,15 @@ set fpga_diff_hostif XDMA
 if {[info exists ::env(DIFFTEST_HOSTIF)] && $::env(DIFFTEST_HOSTIF) ne ""} {
     set fpga_diff_hostif [string toupper $::env(DIFFTEST_HOSTIF)]
 }
+set fpga_diff_no_diff 0
+if {[info exists ::env(NO_DIFF)] && $::env(NO_DIFF) eq "1"} {
+    set fpga_diff_no_diff 1
+}
 
 set fpga_diff_async_groups [list]
 set fpga_diff_async_clock_names {TMCLK CPU_CLK_IN jtag_vclk pcie_ep_refclk}
 set fpga_diff_has_gbus_clk [expr {[llength [get_clocks -quiet GBUS_HOST_CLK]] > 0}]
-if {$fpga_diff_has_gbus_clk || $fpga_diff_hostif eq "GBUS"} {
+if {$fpga_diff_has_gbus_clk || $fpga_diff_hostif eq "GBUS" || $fpga_diff_no_diff == 1} {
     lappend fpga_diff_async_clock_names UART_CLK_IN
 }
 foreach fpga_diff_clock $fpga_diff_async_clock_names {
@@ -193,7 +197,7 @@ proc fpga_diff_constrain_gray_bus_skew {label dst_patterns expected_width} {
     return [list $src_cells $dst_cells]
 }
 
-if {$fpga_diff_hostif eq "GBUS"} {
+if {$fpga_diff_no_diff != 1 && $fpga_diff_hostif eq "GBUS"} {
     set fpga_diff_owns_gbus_axilite_cdc [expr {
         [llength [get_cells -hier -quiet -filter {
             IS_SEQUENTIAL &&

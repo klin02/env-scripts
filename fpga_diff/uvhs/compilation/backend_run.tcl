@@ -17,18 +17,32 @@ set_option clock.async_control.force_accept true
 set_option time.enable_sign_off true
 set_option time.incremental_sign_off true
 
-create_system_design -name VU19P_X4 -platform U2.2
-uvhs::source_required assemble.tcl
+set uvhs_platform [string toupper [uvhs::env_or_default UVHS_PLATFORM U2.2]]
+set uvhs_hostif [string toupper [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]]
+set uvhs_no_diff [uvhs::env_or_default NO_DIFF 0]
 
-set ::env(UVHS_ASSIGN_PIN_TOP) none
-uvhs::source_required assign_pin.tcl
-unset ::env(UVHS_ASSIGN_PIN_TOP)
+if {$uvhs_platform eq "V1"} {
+    set v1_global_clocks [string trim [uvhs::env_or_default UVHS_V1_GLOBAL_CLOCKS "14 15 16 17"]]
+    if {$v1_global_clocks ne ""} {
+        set_option binding.global.clock.list $v1_global_clocks
+        puts "INFO: UVHS V1 binding.global.clock.list = {$v1_global_clocks}"
+    }
+    open_system_design
+    puts "INFO: UVHS V1 pin assignment uses global clock/reset bindings and on-board NoC DDR"
+} else {
+    create_system_design -name VU19P_X4 -platform U2.2
+    uvhs::source_required assemble.tcl
+
+    set ::env(UVHS_ASSIGN_PIN_TOP) none
+    uvhs::source_required assign_pin.tcl
+    unset ::env(UVHS_ASSIGN_PIN_TOP)
+}
 
 create_design -name test
 read_netlist
 link_design
 uvhs::source_required partition.tcl
-if {![info exists fpga_diff_flash_fpga] || $fpga_diff_flash_fpga ni {f0 f2}} {
+if {![info exists fpga_diff_flash_fpga] || $fpga_diff_flash_fpga ni {f0 f1 f2 f3}} {
     error "partition.tcl did not record fpga_diff_flash_fpga"
 }
 set fpga_diff_flash_fpga_file [file join hw.dat fpga_diff_flash_fpga]
@@ -45,7 +59,9 @@ init_runtime_data
 trigger_probe -check
 sweep_design
 
-if {[string toupper [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]] eq "XDMA"} {
+if {$uvhs_no_diff == 1} {
+    puts "INFO: NO_DIFF=1: skip XDMA/GBus host clock creation"
+} elseif {$uvhs_hostif eq "XDMA"} {
     set xdma_axi_clock_pin \
         [get_pins -quiet core_def/xdma_ep_i/TO_DIFFTEST_PCIE_CLK]
     if {[llength $xdma_axi_clock_pin] != 1} {
@@ -57,6 +73,8 @@ if {[string toupper [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]] eq "XDMA"} {
     }]
     create_clock -name XDMA_AXI_ACLK -period $xdma_axi_clock_period \
         $xdma_axi_clock_pin
+} elseif {$uvhs_platform eq "V1"} {
+    puts "INFO: V1 GBUS uses primary GBUS_HOST_CLK on clk7_p from timing.tcl"
 } else {
     set gbus_clk_out [get_pins -quiet core_def/u_gbus_clk_wiz/clk_out1]
     if {[llength $gbus_clk_out] != 1} {
@@ -66,12 +84,16 @@ if {[string toupper [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]] eq "XDMA"} {
     puts "INFO: created GBUS_HOST_CLK ($uvhs::gbus_host_clk_period_ns ns / $uvhs::gbus_host_clk_hz Hz) on $gbus_clk_out"
 }
 
-set ddr_ui_clock_pin [get_pins -quiet \
-    core_def/U_UVHS_UVW_AXI4_TO_DDR4/ddr4ip_ddr4_user_clk]
-if {[llength $ddr_ui_clock_pin] != 1} {
-    error "required DDR user-interface clock pin not found"
+if {$uvhs_platform ne "V1"} {
+    set ddr_ui_clock_pin [get_pins -quiet \
+        core_def/U_UVHS_UVW_AXI4_TO_DDR4/ddr4ip_ddr4_user_clk]
+    if {[llength $ddr_ui_clock_pin] != 1} {
+        error "required DDR user-interface clock pin not found"
+    }
+    create_clock -name DDR_UI_CLK -period 5.0 $ddr_ui_clock_pin
+} else {
+    puts "INFO: V1 axi2ddr_noc uses on-board NoC DDRMC; skip DDR_UI_CLK pin creation"
 }
-create_clock -name DDR_UI_CLK -period 5.0 $ddr_ui_clock_pin
 
 foreach {clock_name master_name cell_name} {
     SOC_GATED_CLK CPU_CLK_IN core_def/SOC_CLK_CTRL_UVin_bufgce_1
@@ -96,7 +118,7 @@ foreach {clock_name master_name cell_name} {
 # metadata.  Those ports are payload data, not clock inputs.  UVHS must be
 # told to ignore this vendor annotation *before* infer_clock; applying the
 # option after infer_clock is too late because TCK-104/TCK-123 abort inference.
-if {[string toupper [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]] eq "GBUS"} {
+if {($uvhs_no_diff != 1 && $uvhs_hostif eq "GBUS") || $uvhs_platform eq "V1"} {
     # Do not pass the complete pattern list as one braced argument.  UVHS
     # treats that as a single pattern containing spaces and returns no pins,
     # leaving the protected-IP LAST_VALUE payload annotations active.  Query
@@ -105,14 +127,20 @@ if {[string toupper [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]] eq "GBUS"} {
     # The UVHS object query does not expand bracketed bus wildcards after
     # linking (the exact indexed pin does exist).  Enumerate all bits and use
     # literal braced names, so config_clock receives the actual payload pins.
-    foreach gbus_payload_bus {
-        core_def/U_GBUS_HOST/U_GBUS_GENERALBD/gbd_sysbus_i
-        core_def/U_GBUS_HOST/U_GBUS_GENERALBD/gbd_sysbus_o
-        core_def/U_GBUS_HOST/U_GBUS_GENERAL_BUS/sysbus_ghbd_i
-        core_def/U_GBUS_HOST/U_GBUS_GENERAL_BUS/sysbus_ghbd_o
+    set gbus_payload_buses {
+        core_def/U_UVHS_FLASH_GBUS/sysbus_ghbd_i
+        core_def/U_UVHS_FLASH_GBUS/sysbus_ghbd_o
         core_def/U_UVHS_UVW_AXI4_TO_DDR4/sysbus_ghbd_i
         core_def/U_UVHS_UVW_AXI4_TO_DDR4/sysbus_ghbd_o
-    } {
+    }
+    if {$uvhs_no_diff != 1 && $uvhs_hostif eq "GBUS"} {
+        lappend gbus_payload_buses \
+            core_def/U_GBUS_HOST/U_GBUS_GENERALBD/gbd_sysbus_i \
+            core_def/U_GBUS_HOST/U_GBUS_GENERALBD/gbd_sysbus_o \
+            core_def/U_GBUS_HOST/U_GBUS_GENERAL_BUS/sysbus_ghbd_i \
+            core_def/U_GBUS_HOST/U_GBUS_GENERAL_BUS/sysbus_ghbd_o
+    }
+    foreach gbus_payload_bus $gbus_payload_buses {
         for {set gbus_payload_bit 0} {$gbus_payload_bit < 256} {incr gbus_payload_bit} {
             set matched_pin [get_pins -quiet [format {%s[%d]} $gbus_payload_bus $gbus_payload_bit]]
             if {[llength $matched_pin]} {
@@ -135,13 +163,12 @@ if {[string toupper [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]] eq "GBUS"} {
         puts "WARNING: no linked GBus protected-IP sysbus payload pins before infer_clock"
     }
 }
-if {[string toupper [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]] eq "GBUS"} {
-    # UVHS P4 may terminate infer_clock on LAST_VALUE annotations emitted by
+if {($uvhs_no_diff != 1 && $uvhs_hostif eq "GBUS") || $uvhs_platform eq "V1"} {
+    # UVHS may terminate infer_clock on LAST_VALUE annotations emitted by
     # protected GENERALBD/GENERAL_BUS models even after their exact payload
     # pins have been registered with config_clock -ignore.  Preserve the
     # original TCK diagnostics in the log and continue to partition/PnR: these
-    # ports are vendor-IP payload pins, not clocks in owned RTL.  Do not apply
-    # this recovery to the XDMA flow or to any user clock/CDC error.
+    # ports are vendor-IP payload pins, not clocks in owned RTL.
     if {[catch {infer_clock} gbus_infer_clock_error]} {
         puts "WARNING: UVHS protected GBus IP infer_clock diagnostics retained; continuing after vendor-only error: $gbus_infer_clock_error"
     }
@@ -150,7 +177,7 @@ if {[string toupper [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]] eq "GBUS"} {
 }
 report_clock -inferred
 fpga_diff_set_async_clock_groups
-if {[string toupper [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]] eq "GBUS"} {
+if {($uvhs_no_diff != 1 && $uvhs_hostif eq "GBUS") || $uvhs_platform eq "V1"} {
     if {[catch {transform_clock} gbus_transform_error]} {
         puts "WARNING: UVHS protected GBus IP transform_clock diagnostics retained; continuing to partition/PnR: $gbus_transform_error"
     }
