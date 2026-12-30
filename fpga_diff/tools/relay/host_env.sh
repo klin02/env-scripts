@@ -34,6 +34,15 @@ fi
   echo 'ERROR: FPGA_RELAY_PORT must be 1..65535' >&2
   exit 2
 }
+ssh_timeout=${FPGA_RELAY_SSH_TIMEOUT:-35}
+ssh_alive_interval=${FPGA_RELAY_SSH_ALIVE_INTERVAL:-15}
+ssh_alive_count=${FPGA_RELAY_SSH_ALIVE_COUNT:-4}
+for _ssh_opt in "$ssh_timeout" "$ssh_alive_interval" "$ssh_alive_count"; do
+  [[ $_ssh_opt =~ ^[1-9][0-9]*$ ]] || {
+    echo "ERROR: FPGA_RELAY_SSH_* options must be positive integers (got $_ssh_opt)" >&2
+    exit 2
+  }
+done
 gbus_host=${GBUS_HOST:-127.0.0.1}
 gbus_board=${GBUS_BOARD:-0}
 gbus_fpga=${GBUS_FPGA:-2}
@@ -131,8 +140,9 @@ exec 3<> "$session/control"
 cat "$session/token" >&3
 # A shell retains the FIFO writer; OpenSSH itself closes extra descriptors.
 (
-  ssh -T -o BatchMode=yes -o ConnectTimeout=10 \
-    -o ServerAliveInterval=5 -o ServerAliveCountMax=2 "$board" "$remote_command" \
+  ssh -T -o BatchMode=yes -o ConnectTimeout="$ssh_timeout" \
+    -o ServerAliveInterval="$ssh_alive_interval" \
+    -o ServerAliveCountMax="$ssh_alive_count" "$board" "$remote_command" \
     < "$session/control" 3>&- &
   child=$!
   trap 'kill "$child" 2>/dev/null || true; wait "$child" 2>/dev/null || true' EXIT
@@ -141,7 +151,8 @@ cat "$session/token" >&3
 ) > "$session/daemon.log" 2>&1 &
 ssh_pid=$!
 exec 3>&-
-for _ in {1..150}; do
+ready_ticks=$(( (ssh_timeout + 10) * 10 ))
+for ((i = 0; i < ready_ticks; i++)); do
   if grep -qx READY "$session/daemon.log"; then break; fi
   if ! kill -0 "$ssh_pid" 2>/dev/null; then
     cat "$session/daemon.log" >&2

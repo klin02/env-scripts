@@ -43,7 +43,15 @@ make -C env-scripts/fpga_diff uvhs \
   CORE_DIR=<release>/build \
   UVHS_TEMPLATE_DIR=<template_dir> \
   UVHS_UVW_AXI4_TO_DDR4_SRC=<ddr_ip_dir>
+# Optional VP1902 (UVHS-2 / V1) single-FPGA build (default b0.f3, no template/DDR dirs needed):
+make -C env-scripts/fpga_diff uvhs \
+  FPGA_BACKEND=uvhs UVHS_PLATFORM=V1 CPU=nutshell NO_DIFF=0 \
+  DIFFTEST_HOSTIF=GBUS CORE_DIR=<release>/build SUFFIX=<tag>
 ```
+
+On `UVHS_PLATFORM=V1` single-FPGA builds (`UVHS_KEEP_FPGAS=b0.f3`), set
+`UVHS_PLATFORM=V1` when running `uvhs_write_bitstream` and pass `GBUS_FPGA=3`
+(or `--fpga 3`) to the relay.
 
 **Host (`fpga-host`, on the compute host — zero `libuvgbus.so` dependency)**:
 
@@ -102,7 +110,7 @@ trap "${FPGA_HOST_CLEANUP_CMD:-:}" EXIT
 | Env Var | Default | Description |
 | --- | --- | --- |
 | `GBUS_HOST` | `127.0.0.1` | Local UVHS runtime daemon host passed to `fpga-gbus-relay` |
-| `GBUS_BOARD` / `GBUS_FPGA` | `0` / `2` | Target board and FPGA hosting `U_GBUS_HOST` (`B0.F2`) |
+| `GBUS_BOARD` / `GBUS_FPGA` | `0` / `2` | Target board and FPGA hosting `U_GBUS_HOST` (`B0.F2` on U2.2, `B0.F3` on single-FPGA V1) |
 | `FPGA_RELAY_BOARD` | *(required)* | SSH host running `uv_runtime_daemon` and `fpga-gbus-relay` |
 | `FPGA_RELAY_DAEMON` | `fpga-gbus-relay` | Daemon executable path on `FPGA_RELAY_BOARD` |
 | `FPGA_RELAY_LISTEN` / `FPGA_RELAY_PORT` | SSH IP / `55273` | Compute-host bind IPv4 and TCP port |
