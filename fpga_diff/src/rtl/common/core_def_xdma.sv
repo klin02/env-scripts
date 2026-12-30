@@ -1264,19 +1264,25 @@ wire [0:0]    br2cfg_wvalid;
 
   wire difftest_pcie_clock;
 `ifdef DIFFTEST_HOST_GBUS
-  // Dedicated 100 MHz GBus host clock derived from 80 MHz DDR refclk (clk7_p).
-  // Combine sys_rstn, rstn_sw4, and MMCM lock into one common active-low reset
-  // source synchronized into both gbus_host_clk and ref_clk_i so MMCM lock
-  // loss or either board reset resets both ends of all AXI-Lite CDC FIFOs and
-  // outstanding BAR transactions together.
+  // Dedicated 100 MHz GBus host clock:
+  // - On U2.2, derived from 80 MHz DDR refclk (clk7_p) via gbus_clk_wiz MMCM.
+  // - On V1 (VP1902), clk7_p is driven directly as a dedicated 100 MHz global
+  //   clock because axi2ddr_noc does not consume clk7_p.
+  // Combine sys_rstn, rstn_sw4, and lock into one common active-low reset
+  // source synchronized into both gbus_host_clk and ref_clk_i.
   wire gbus_host_clk;
   wire gbus_clk_locked;
+`ifdef UVHS_V1
+  assign gbus_host_clk   = ddr_clk_p;
+  assign gbus_clk_locked = 1'b1;
+`else
   gbus_clk_wiz u_gbus_clk_wiz (
       .clk_in1  (ddr_clk_p),
       .resetn   (rstn_sw4),
       .clk_out1 (gbus_host_clk),
       .locked   (gbus_clk_locked)
   );
+`endif
   wire gbus_cdc_rstn_async = sys_rstn & rstn_sw4 & gbus_clk_locked;
   (* ASYNC_REG = "TRUE" *) reg [2:0] gbus_rstn_sync_ff = 3'b000;
   always @(posedge gbus_host_clk or negedge gbus_cdc_rstn_async) begin
@@ -1459,14 +1465,27 @@ wire [0:0]    br2cfg_wvalid;
   );
 `else
   wire inter_soc_clk;
+  wire inter_soc_sync_rstn;
   wire inter_rtc_clk;
   wire sys_rstn_io;
   wire cpu_rstn_io;
+  wire difftest_clock_gate_enable;
 
   assign inter_soc_clk = ref_clk_i;
   assign inter_rtc_clk = tmclk;
   assign sys_rstn_io = sys_rstn;
   assign cpu_rstn_io = cpu_rstn;
+  assign difftest_clock_gate_enable = 1'b1;
+
+  RST_SYNC #(
+      .SYNC_STAGES(3),
+      .PIPELINE_STAGES(1),
+      .INIT(1'b0)
+  ) inter_soc_rstn_sync (
+      .clk      (inter_soc_clk),
+      .async_in (cpu_rstn_io),
+      .sync_out (inter_soc_sync_rstn)
+  );
 `endif
 
 xilnx_crg xilnx_crg(
@@ -1525,7 +1544,9 @@ wire [33:0] uvhs_ddr_awaddr;
 wire [33:0] uvhs_ddr_araddr;
 wire [13:0] uvhs_ddr_bid;
 wire [13:0] uvhs_ddr_rid;
+`ifndef UVHS_V1
 wire        uvhs_ddr_user_rst;
+`endif
 
 // The UVHS DDR port is 34-bit: zero-extend the 33-bit CPU address or truncate
 // the 40-bit one through a common 40-bit view.
@@ -1535,7 +1556,11 @@ assign uvhs_ddr_awaddr = cpu2ddr_m2s_awaddr_ext[33:0];
 assign uvhs_ddr_araddr = cpu2ddr_m2s_araddr_ext[33:0];
 assign cpu2ddr_s2m_bid = {4'b0, uvhs_ddr_bid};
 assign cpu2ddr_s2m_rid = {4'b0, uvhs_ddr_rid};
+`ifdef UVHS_V1
+assign init_calib_complete = rstn_sw4;
+`else
 assign init_calib_complete = rstn_sw4 & ~uvhs_ddr_user_rst;
+`endif
 
 uvw_axi4_to_ddr4 U_UVHS_UVW_AXI4_TO_DDR4 (
     .ddr4ip_dut_axi_aclk       (ref_clk_i),
@@ -1580,10 +1605,16 @@ uvw_axi4_to_ddr4 U_UVHS_UVW_AXI4_TO_DDR4 (
     .ddr4ip_dut_axi_rresp      (cpu2ddr_s2m_rresp),
     .ddr4ip_dut_axi_rvalid     (cpu2ddr_s2m_rvalid),
     .ddr4ip_dut_axi_aclk_en    (difftest_clock_gate_enable),
+    .sysbus_ghbd_i             (256'b0),
+    .sysbus_ghbd_o             ()
+`ifdef UVHS_V1
+    ,
+    .sysbus_gsbd_i             (1024'b0),
+    .sysbus_gsbd_o             ()
+`else
+    ,
     .ddr4ip_ddr4_user_clk      (),
     .ddr4ip_ddr4_user_rst      (uvhs_ddr_user_rst),
-    .sysbus_ghbd_i             (256'b0),
-    .sysbus_ghbd_o             (),
     .FP_CLK_200M_P             (),
     .FP_CLK_200M_N             (),
     .DDR4_DIMM_ACT_N           (),
@@ -1600,6 +1631,7 @@ uvw_axi4_to_ddr4 U_UVHS_UVW_AXI4_TO_DDR4 (
     .DDR4_DIMM_DQ              (),
     .DDR4_DIMM_DQS_N           (),
     .DDR4_DIMM_DQS_P           ()
+`endif
 );
 `else
 jtag_ddr_subsys_wrapper U_JTAG_DDR_SUBSYS(
@@ -2043,7 +2075,9 @@ AXI_bridge CFG_AXI_bridge_i
         .rom_axi_arprot         (),
         .rom_axi_arqos          (),
         .rom_axi_arready        (rom_axi_arready),
+`ifndef UVHS_V1
         .rom_axi_arregion       (),
+`endif
         .rom_axi_arsize         (),
         .rom_axi_arvalid        (rom_axi_arvalid),
         .rom_axi_awaddr         (rom_axi_awaddr),
@@ -2054,7 +2088,9 @@ AXI_bridge CFG_AXI_bridge_i
         .rom_axi_awprot         (),
         .rom_axi_awqos          (),
         .rom_axi_awready        (rom_axi_awready),
+`ifndef UVHS_V1
         .rom_axi_awregion       (),
+`endif
         .rom_axi_awsize         (),
         .rom_axi_awvalid        (rom_axi_awvalid),
         .rom_axi_bready         (rom_axi_bready),
@@ -2073,6 +2109,12 @@ AXI_bridge CFG_AXI_bridge_i
         );
 
 `ifndef NO_DIFF
+`ifndef UVHS_V1
+  `define FPGA_DIFF_USE_DATA_BRIDGE
+`endif
+`endif
+`ifdef FPGA_DIFF_USE_DATA_BRIDGE
+  `undef FPGA_DIFF_USE_DATA_BRIDGE
   data_bridge data_bridge_i
        (.ACLK                   (axi_bus_clk),
         .ARESETN                (axi_bclk_sync_rstn),
@@ -2195,6 +2237,33 @@ AXI_bridge CFG_AXI_bridge_i
         .S01_AXI_wready         (gmac_m_wready),
         .S01_AXI_wstrb          (gmac_m_wstrb),
         .S01_AXI_wvalid         (gmac_m_wvalid));
+`else
+  assign data_cpu_bridge_m2s_awvalid = 1'b0;
+  assign data_cpu_bridge_m2s_awid    = 14'b0;
+  assign data_cpu_bridge_m2s_awaddr  = 36'b0;
+  assign data_cpu_bridge_m2s_awlen   = 8'b0;
+  assign data_cpu_bridge_m2s_awsize  = 3'b0;
+  assign data_cpu_bridge_m2s_awburst = 2'b0;
+  assign data_cpu_bridge_m2s_awlock  = 1'b0;
+  assign data_cpu_bridge_m2s_awcache = 4'b0;
+  assign data_cpu_bridge_m2s_awprot  = 3'b0;
+  assign data_cpu_bridge_m2s_awqos   = 4'b0;
+  assign data_cpu_bridge_m2s_wvalid  = 1'b0;
+  assign data_cpu_bridge_m2s_wdata   = 256'b0;
+  assign data_cpu_bridge_m2s_wstrb   = 32'b0;
+  assign data_cpu_bridge_m2s_wlast   = 1'b0;
+  assign data_cpu_bridge_m2s_bready  = 1'b1;
+  assign data_cpu_bridge_m2s_arvalid = 1'b0;
+  assign data_cpu_bridge_m2s_arid    = 14'b0;
+  assign data_cpu_bridge_m2s_araddr  = 36'b0;
+  assign data_cpu_bridge_m2s_arlen   = 8'b0;
+  assign data_cpu_bridge_m2s_arsize  = 3'b0;
+  assign data_cpu_bridge_m2s_arburst = 2'b0;
+  assign data_cpu_bridge_m2s_arlock  = 1'b0;
+  assign data_cpu_bridge_m2s_arcache = 4'b0;
+  assign data_cpu_bridge_m2s_arprot  = 3'b0;
+  assign data_cpu_bridge_m2s_arqos   = 4'b0;
+  assign data_cpu_bridge_m2s_rready  = 1'b1;
 `endif
 
 

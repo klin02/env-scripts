@@ -1,4 +1,6 @@
+`ifndef NO_DIFF
 `include "DifftestMacros.svh"
+`endif
 
 module SimTop_wrapper(
   input           inter_soc_clk,
@@ -142,8 +144,9 @@ module SimTop_wrapper(
   (*mark_debug="true"*) input  [17:0]   mem_core_rid,
   (*mark_debug="true"*) input  [63:0]   mem_core_rdata,
   (*mark_debug="true"*) input  [1:0]    mem_core_rresp,
-  (*mark_debug="true"*) input           mem_core_rlast,
-
+  (*mark_debug="true"*) input           mem_core_rlast
+`ifndef NO_DIFF
+  ,
 input          difftest_ref_clock,
                difftest_ref_reset,
                difftest_pcie_clock,
@@ -180,8 +183,114 @@ output [31:0]  difftest_cfg_axilite_rdata,
 output [1:0]   difftest_cfg_axilite_rresp,
 output         difftest_cfg_axilite_rvalid,
 input          difftest_cfg_axilite_rready
+`endif
 );
 
+`ifdef NO_DIFF
+wire [31:0] nut_mem_awaddr;
+wire [31:0] nut_mem_araddr;
+wire [31:0] nut_mmio_awaddr;
+wire [31:0] nut_mmio_araddr;
+
+NutShell u_NutShell (
+    .clock           (inter_soc_clk),
+    .reset           (~sys_rstn_i),
+    .io_mem_awready  (mem_core_awready),
+    .io_mem_awvalid  (mem_core_awvalid),
+    .io_mem_awaddr   (nut_mem_awaddr),
+    .io_mem_awlen    (mem_core_awlen),
+    .io_mem_wready   (mem_core_wready),
+    .io_mem_wvalid   (mem_core_wvalid),
+    .io_mem_wdata    (mem_core_wdata),
+    .io_mem_wlast    (mem_core_wlast),
+    .io_mem_bvalid   (mem_core_bvalid),
+    .io_mem_arready  (mem_core_arready),
+    .io_mem_arvalid  (mem_core_arvalid),
+    .io_mem_araddr   (nut_mem_araddr),
+    .io_mem_arlen    (mem_core_arlen),
+    .io_mem_rvalid   (mem_core_rvalid),
+    .io_mem_rdata    (mem_core_rdata),
+    .io_mem_rlast    (mem_core_rlast),
+    .io_mmio_awready (peri_awready),
+    .io_mmio_awvalid (peri_awvalid),
+    .io_mmio_awaddr  (nut_mmio_awaddr),
+    .io_mmio_awlen   (peri_awlen),
+    .io_mmio_awsize  (peri_awsize),
+    .io_mmio_wready  (peri_wready),
+    .io_mmio_wvalid  (peri_wvalid),
+    .io_mmio_wdata   (peri_wdata),
+    .io_mmio_wstrb   (peri_wstrb),
+    .io_mmio_wlast   (peri_wlast),
+    .io_mmio_bready  (peri_bready),
+    .io_mmio_bvalid  (peri_bvalid),
+    .io_mmio_arready (peri_arready),
+    .io_mmio_arvalid (peri_arvalid),
+    .io_mmio_araddr  (nut_mmio_araddr),
+    .io_mmio_arlen   (peri_arlen),
+    .io_mmio_arsize  (peri_arsize),
+    .io_mmio_rready  (peri_rready),
+    .io_mmio_rvalid  (peri_rvalid),
+    .io_mmio_rdata   (peri_rdata),
+    .io_mmio_rlast   (peri_rlast),
+    .io_meip         (io_extIntrs[1:0])
+);
+
+assign pll0_lock                    = 1'b0;
+assign pll0_clk_div_1024            = 1'b0;
+assign pll0_test_calout             = 12'h0;
+assign cpu_to_soc                   = 16'h0;
+assign io_systemjtag_jtag_TDO_data  = 1'b0;
+assign io_systemjtag_jtag_TDO_driven = 1'b0;
+
+assign dma_core_awready = 1'b0;
+assign dma_core_wready  = 1'b0;
+assign dma_core_bvalid  = 1'b0;
+assign dma_core_bid     = 14'h0;
+assign dma_core_bresp   = 2'h0;
+assign dma_core_arready = 1'b0;
+assign dma_core_rvalid  = 1'b0;
+assign dma_core_rid     = 14'h0;
+assign dma_core_rdata   = 256'h0;
+assign dma_core_rresp   = 2'h0;
+assign dma_core_rlast   = 1'b0;
+
+assign mem_core_awid    = 14'h0;
+assign mem_core_awaddr  = {4'h0, nut_mem_awaddr};
+assign mem_core_awsize  = 3'h3;
+assign mem_core_awburst = 2'h1;
+assign mem_core_awlock  = 1'b0;
+assign mem_core_awcache = 4'h0;
+assign mem_core_awprot  = 3'h1;
+assign mem_core_awqos   = 4'h0;
+assign mem_core_wstrb   = 8'hFF;
+assign mem_core_bready  = 1'b1;
+
+assign mem_core_arid    = 14'h0;
+assign mem_core_araddr  = {4'h0, nut_mem_araddr};
+assign mem_core_arsize  = 3'h3;
+assign mem_core_arburst = 2'h1;
+assign mem_core_arlock  = 1'b0;
+assign mem_core_arcache = 4'h0;
+assign mem_core_arprot  = 3'h1;
+assign mem_core_arqos   = 4'h0;
+assign mem_core_rready  = 1'b1;
+
+assign peri_awid    = 2'h0;
+assign peri_awaddr  = nut_mmio_awaddr[30:0];
+assign peri_awburst = 2'h1;
+assign peri_awlock  = 1'b0;
+assign peri_awcache = 4'h0;
+assign peri_awprot  = 3'h1;
+assign peri_awqos   = 4'h0;
+
+assign peri_arid    = 2'h0;
+assign peri_araddr  = nut_mmio_araddr[30:0];
+assign peri_arburst = 2'h1;
+assign peri_arlock  = 1'b0;
+assign peri_arcache = 4'h0;
+assign peri_arprot  = 3'h1;
+assign peri_arqos   = 4'h0;
+`else
 SimTop u_SimTop (
     .clock                      (inter_soc_clk),
     .reset                      (~sys_rstn_i),
@@ -367,4 +476,5 @@ SimTop u_SimTop (
     .difftest_cfg_axilite_rdata      (difftest_cfg_axilite_rdata),
     .difftest_cfg_axilite_rresp      (difftest_cfg_axilite_rresp)
 );
+`endif
 endmodule

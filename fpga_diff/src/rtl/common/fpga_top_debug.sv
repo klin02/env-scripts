@@ -15,6 +15,38 @@
 
 module fpga_top_debug
 (
+`ifdef UVHS_V1
+   input                 clk8_p, // 1MHz clock
+`ifdef DIFFTEST_HOST_GBUS
+   input                 clk7_p, // 100MHz V1 GBus host clock
+`endif
+   input                 clk6_p, // UVHS UART 50MHz
+   input                 clk5_p, // CPU/SoC clock
+   input                 rstn_sw6,
+   input                 rstn_sw5,
+   input                 rstn_sw4
+);
+`ifndef DIFFTEST_HOST_GBUS
+wire clk7_p = 1'b0;
+`endif
+wire clk7_n = 1'b0;
+wire led0;
+wire led2;
+wire led3;
+`ifdef XS_UART
+wire uart0_sout;
+wire uart0_sin = 1'b1;
+wire uart1_sout;
+wire uart1_sin = 1'b1;
+wire uart2_sout;
+wire uart2_sin = 1'b1;
+`endif
+wire JTAG_TCK   = 1'b0;
+wire JTAG_TMS   = 1'b1;
+wire JTAG_TDI   = 1'b0;
+wire JTAG_TDO;
+wire JTAG_TRSTn = 1'b0;
+`else
    input                 clk8_p, // 1MHz clock
    input                 clk8_n,
    input                 clk7_p, // ddr 80MHz
@@ -111,6 +143,7 @@ module fpga_top_debug
    inout                 SD_DATA3,
    input                 SD_DECT
 );
+`endif
 
 wire vio_sw6;
 wire vio_sw5;
@@ -322,6 +355,12 @@ wire DDR0_ZQ = 'h0;
 //assign qspi_mi0 = QSPI_DAT_0;
 
 // sd-io
+`ifdef UVHS_V1
+assign sdmmc_sd_cmd_in = 1'b0;
+assign sdmmc_sd_dat_in = 4'b0;
+assign sdmmc_card_detect_n = 1'b0;
+assign sdmmc_card_write_prot = 1'b0;
+`else
 assign SD_CLK = sdmmc_cclk_card;
 
 assign sdmmc_sd_cmd_in = SD_CMD;
@@ -339,6 +378,7 @@ assign SD_DATA3 = sdmmc_sd_dat_out_en[3] ? sdmmc_sd_dat_out[3] : 1'bz;
 
 assign sdmmc_card_detect_n = SD_DECT;
 assign sdmmc_card_write_prot = 0;
+`endif
 
 // gmac wiring
 `ifdef XS_GMAC

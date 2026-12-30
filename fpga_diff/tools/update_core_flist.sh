@@ -76,6 +76,15 @@ generate_uvhs_filelist() {
   local hostif=${DIFFTEST_HOSTIF:-XDMA}
   [[ $hostif == XDMA || $hostif == GBUS ]] ||
     rtl_flist_fail "DIFFTEST_HOSTIF must be XDMA or GBUS: $hostif"
+  local platform=${UVHS_PLATFORM:-U2.2}
+  [[ $platform == U2.2 || $platform == V1 ]] ||
+    rtl_flist_fail "UVHS_PLATFORM must be U2.2 or V1: $platform"
+  local no_diff=${NO_DIFF:-0}
+  [[ $no_diff == 0 || $no_diff == 1 ]] ||
+    rtl_flist_fail "NO_DIFF must be 0 or 1: $no_diff"
+  if [[ $platform == V1 && $no_diff == 0 && $hostif == XDMA ]]; then
+    rtl_flist_fail "UVHS_PLATFORM=V1 does not support DIFFTEST_HOSTIF=XDMA; use DIFFTEST_HOSTIF=GBUS or NO_DIFF=1"
+  fi
 
   core_dir=$(realpath -e -- "$core_dir")
   work_dir=$(realpath -e -- "$work_dir")
@@ -91,19 +100,26 @@ generate_uvhs_filelist() {
 
   {
     printf '+define+SYNTHESIS\n+define+XIANGSHAN_FPGA\n+define+UVHS\n'
-    host_define=${DIFFTEST_HOST_DEFINE:-}
-    if [[ -z $host_define ]]; then
-      if [[ $hostif == GBUS ]]; then
-        host_define=DIFFTEST_HOST_GBUS
-      else
-        host_define=DIFFTEST_HOST_XDMA
+    if [[ $platform == V1 ]]; then
+      printf '+define+UVHS_V1\n'
+    fi
+    if [[ $no_diff == 1 ]]; then
+      printf '+define+NO_DIFF\n'
+    else
+      host_define=${DIFFTEST_HOST_DEFINE:-}
+      if [[ -z $host_define ]]; then
+        if [[ $hostif == GBUS ]]; then
+          host_define=DIFFTEST_HOST_GBUS
+        else
+          host_define=DIFFTEST_HOST_XDMA
+        fi
       fi
+      if [[ $hostif == GBUS && $host_define != DIFFTEST_HOST_GBUS ]] ||
+         [[ $hostif == XDMA && $host_define != DIFFTEST_HOST_XDMA ]]; then
+        rtl_flist_fail "DIFFTEST_HOST_DEFINE=$host_define does not match DIFFTEST_HOSTIF=$hostif"
+      fi
+      printf '+define+%s\n' "$host_define"
     fi
-    if [[ $hostif == GBUS && $host_define != DIFFTEST_HOST_GBUS ]] ||
-       [[ $hostif == XDMA && $host_define != DIFFTEST_HOST_XDMA ]]; then
-      rtl_flist_fail "DIFFTEST_HOST_DEFINE=$host_define does not match DIFFTEST_HOSTIF=$hostif"
-    fi
-    printf '+define+%s\n' "$host_define"
     tclsh "$script_dir/cpu_axi_defines.tcl" "$cpu"
     printf '+define+DDR4_16G_X8\n+define+DQ64\n+define+DDR4_2400\n'
     printf '+define+DQ=64\n+define+MICRON_DDR\n+define+DDR4_16Gbx8\n'
@@ -111,9 +127,13 @@ generate_uvhs_filelist() {
     if [[ $cpu == nutshell ]]; then
       printf '+define+CPU_NUTSHELL\n'
     fi
-    if [[ $cpu == kmh ]] &&
-      grep -Eq '^[[:space:]]*(input|output)[[:space:]].*dma_awready' "$core_rtl_dir/SimTop.sv"; then
-      printf '+define+CONFIG_SIMTOP_HAS_DMA\n'
+    if [[ $cpu == kmh ]]; then
+      local top_sv=$core_rtl_dir/SimTop.sv
+      [[ $no_diff == 1 ]] && top_sv=$core_rtl_dir/XSTop.sv
+      if [[ -f $top_sv ]] &&
+        grep -Eq '^[[:space:]]*(input|output)[[:space:]].*dma_awready' "$top_sv"; then
+        printf '+define+CONFIG_SIMTOP_HAS_DMA\n'
+      fi
     fi
 
     printf '+incdir+%s\n' "$core_dir" "$core_rtl_dir"
@@ -121,14 +141,14 @@ generate_uvhs_filelist() {
       printf '+incdir+%s\n' "$core_generated_dir"
     fi
     printf '+incdir+%s/src/rtl/common\n' "$fpga_diff_dir"
-    if [[ $hostif == GBUS ]]; then
+    if [[ $no_diff == 0 && $hostif == GBUS ]]; then
       printf '+incdir+%s/uvhs/common\n' "$fpga_diff_dir"
     fi
 
     find "$fpga_diff_dir/src/rtl/common" -type f \
       \( -name '*.v' -o -name '*.sv' -o -name '*.vh' -o -name '*.svh' \) \
       ! -name 'u0_xdma.v' -print | LC_ALL=C sort
-    if [[ $hostif == GBUS && -d $fpga_diff_dir/uvhs/common ]]; then
+    if [[ $no_diff == 0 && $hostif == GBUS && -d $fpga_diff_dir/uvhs/common ]]; then
       find "$fpga_diff_dir/uvhs/common" -type f \
         \( -name '*.v' -o -name '*.sv' -o -name '*.vh' -o -name '*.svh' \) \
         -print | LC_ALL=C sort
@@ -141,9 +161,16 @@ generate_uvhs_filelist() {
         \( -name '*.v' -o -name '*.sv' -o -name '*.vh' -o -name '*.svh' \) \
         -print | LC_ALL=C sort
     fi
-    find "$core_rtl_dir" -type f \
-      \( -name '*.v' -o -name '*.sv' -o -name '*.vh' -o -name '*.svh' \) \
-      -print | LC_ALL=C sort
+    if [[ $no_diff == 1 && $cpu == nutshell ]]; then
+      find "$core_rtl_dir" -path "$core_rtl_dir/verification" -prune -o \
+        -type f \( -name '*.v' -o -name '*.sv' -o -name '*.vh' -o -name '*.svh' \) \
+        ! -name 'SimTop_wrapper.sv' ! -name 'TopMain.sv' \
+        -print | LC_ALL=C sort
+    else
+      find "$core_rtl_dir" -path "$core_rtl_dir/verification" -prune -o \
+        -type f \( -name '*.v' -o -name '*.sv' -o -name '*.vh' -o -name '*.svh' \) \
+        -print | LC_ALL=C sort
+    fi
     if ((${#rtl_flist_include_dirs[@]})); then
       printf '+incdir+%s\n' "${rtl_flist_include_dirs[@]}"
     fi
@@ -153,11 +180,19 @@ generate_uvhs_filelist() {
   } > "$tmp_output"
 
   mv -- "$tmp_output" "$output"
-  case $cpu in
-    kmh|nutshell) required_modules=(SimTop) ;;
-    nanhu) required_modules=(XlnFpgaTop) ;;
-  esac
-  if [[ $hostif == GBUS ]]; then
+  if [[ $no_diff == 1 ]]; then
+    case $cpu in
+      kmh) required_modules=(XSTop) ;;
+      nutshell) required_modules=(NutShell) ;;
+      nanhu) required_modules=(XlnFpgaTop) ;;
+    esac
+  else
+    case $cpu in
+      kmh|nutshell) required_modules=(SimTop) ;;
+      nanhu) required_modules=(XlnFpgaTop) ;;
+    esac
+  fi
+  if [[ $no_diff == 0 && $hostif == GBUS ]]; then
     required_modules+=(
       uvhs_async_fifo
       uvhs_axilite_cdc_bridge
