@@ -194,7 +194,7 @@ def select_cases(
             name="injected-fail",
             image=base_img,
             mode="diff",
-            ref_mode="fork",
+            ref_mode=suite.get("ref_mode", "slow"),
             timeout_sec=120,
             ram_size=suite.get("ram_size", "128MB"),
             pass_regex="__CI_INJECTED_FAIL_SENTINEL__",
@@ -228,21 +228,21 @@ def parse_perf_metrics(text: str) -> Tuple[str, str, str]:
     ipc = ""
     m = re.search(r"total guest instructions\s*=\s*([0-9,]+)", text, re.IGNORECASE)
     if m:
-        instr = m.group(1)
+        instr = m.group(1).rstrip(",")
     m = re.search(r"\bcycles?\s*[:=]\s*([0-9,]+)", text, re.IGNORECASE)
     if m:
-        cycles = m.group(1)
+        cycles = m.group(1).rstrip(",")
     m = re.search(r"\bIPC\s*[:=]\s*([0-9]+(?:\.[0-9]+)?)", text, re.IGNORECASE)
     if m:
         ipc = m.group(1)
     if not cycles:
         m = re.search(r"cycleCnt\s*=\s*([0-9,]+)", text)
         if m:
-            cycles = m.group(1)
+            cycles = m.group(1).rstrip(",")
     if not instr:
         m = re.search(r"instrCnt\s*=\s*([0-9,]+)", text)
         if m:
-            instr = m.group(1)
+            instr = m.group(1).rstrip(",")
     return cycles, instr, ipc
 
 

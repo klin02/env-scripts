@@ -2,7 +2,7 @@
   "design": "nutshell",
   "cpu": "nutshell",
   "ram_size": "128MB",
-  "ref_mode": "fork",
+  "ref_mode": "slow",
   "sample_count": 2,
   "smoke": [
     {
@@ -54,10 +54,10 @@
       "enabled": true
     },
     {
-      "name": "microbench-fast",
+      "name": "microbench-repeat",
       "image": "/nfs/home/youkunlin/uvhs-ci/workloads/nutshell/microbench.bin",
       "mode": "diff",
-      "ref_mode": "fast",
+      "ref_mode": "slow",
       "timeout_sec": 300,
       "ram_size": "128MB",
       "pass_regex": "HIT GOOD TRAP",
