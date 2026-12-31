@@ -235,6 +235,28 @@ if [[ "$DESIGN" == "nutshell" ]]; then
   rm -rf "$BUILD_DESIGN_DIR/$RELEASE_NAME"
   [[ -d "$RELEASE_HOME/build/rtl" ]] || { echo "ERROR: unpacked release RTL missing: $RELEASE_HOME/build/rtl" >&2; exit 1; }
 
+  # NutShell `make sim-verilog` omits the AXI4 port-flattening pass that `make verilog` applies.
+  # Flatten io_mmio/io_frontend AXI port names in SimTop.sv (keeping child `.port` names intact)
+  # to match env-scripts/fpga_diff/src/rtl/nutshell/SimTop_wrapper.sv, and assert zero missing ports.
+  python3 - "$RELEASE_HOME/build/rtl/SimTop.sv" "$ENV_SCRIPTS_DIR/fpga_diff/src/rtl/nutshell/SimTop_wrapper.sv" <<'PY'
+import re, sys
+simtop_path, wrapper_path = sys.argv[1:3]
+orig = open(simtop_path, "r", encoding="utf-8").read()
+new = re.sub(r"(?<![A-Za-z0-9_.])(io_mmio|io_frontend)_(aw|ar|w|r|b)_(?:bits_)?", r"\1_\2", orig)
+if new != orig:
+    open(simtop_path, "w", encoding="utf-8").write(new)
+m = re.search(r"module\s+SimTop\s*\((.*?)\);", new, re.S)
+assert m, f"module SimTop header not found in {simtop_path}"
+st_ports = {re.sub(r"//.*", "", l).strip().rstrip(",").split()[-1] for l in m.group(1).splitlines() if re.sub(r"//.*", "", l).strip().rstrip(",")}
+wr = open(wrapper_path, "r", encoding="utf-8").read()
+m2 = re.search(r"SimTop\s+u_SimTop\s*\((.*?)\);", wr, re.S)
+assert m2, f"u_SimTop instance not found in {wrapper_path}"
+wr_ports = set(re.findall(r"\.([A-Za-z0-9_]+)\s*\(", m2.group(1)))
+missing = sorted(wr_ports - st_ports)
+assert not missing, f"SimTop.sv missing wrapper ports: {missing}"
+print(f"INFO: flattened NutShell SimTop.sv AXI ports ({len(st_ports)} ports, 0 missing vs wrapper)")
+PY
+
   echo "--- [3/5] Build fpga-host (GBus/XDMA relay-capable) ---"
   NOOP_HOME="$RELEASE_HOME" DESIGN_DIR="$RELEASE_HOME" make -C "$RELEASE_HOME/difftest" fpga-host \
     RELEASE=1 FPGA=1 DIFFTEST_PERFCNT=1 USE_XDMA_H2C=1 \
