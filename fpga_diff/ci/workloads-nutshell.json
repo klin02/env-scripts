@@ -1,0 +1,80 @@
+{
+  "design": "nutshell",
+  "cpu": "nutshell",
+  "ram_size": "128MB",
+  "ref_mode": "slow",
+  "sample_count": 2,
+  "smoke": [
+    {
+      "name": "nutshell-am-hello",
+      "image": "/nfs/home/youkunlin/uvhs-ci/workloads/nutshell/nutshell-am-hello.bin",
+      "mode": "diff",
+      "ref_mode": "slow",
+      "timeout_sec": 180,
+      "ram_size": "128MB",
+      "pass_regex": "HIT GOOD TRAP",
+      "enabled": true
+    },
+    {
+      "name": "microbench-2026",
+      "image": "/nfs/home/youkunlin/uvhs-ci/workloads/nutshell/microbench-2026.bin",
+      "mode": "diff",
+      "ref_mode": "slow",
+      "timeout_sec": 300,
+      "ram_size": "128MB",
+      "pass_regex": "HIT GOOD TRAP",
+      "enabled": true
+    }
+  ],
+  "pool": [
+    {
+      "name": "am-hello-nodiff",
+      "image": "/nfs/home/youkunlin/uvhs-ci/workloads/nutshell/nutshell-am-hello.bin",
+      "mode": "no-diff",
+      "timeout_sec": 180,
+      "ram_size": "128MB",
+      "pass_regex": "HIT GOOD TRAP",
+      "enabled": true
+    },
+    {
+      "name": "microbench-2026-nodiff",
+      "image": "/nfs/home/youkunlin/uvhs-ci/workloads/nutshell/microbench-2026.bin",
+      "mode": "no-diff",
+      "timeout_sec": 300,
+      "ram_size": "128MB",
+      "pass_regex": "HIT GOOD TRAP",
+      "enabled": true
+    },
+    {
+      "name": "am-hello-diff-r2",
+      "image": "/nfs/home/youkunlin/uvhs-ci/workloads/nutshell/nutshell-am-hello.bin",
+      "mode": "diff",
+      "ref_mode": "slow",
+      "timeout_sec": 180,
+      "ram_size": "128MB",
+      "pass_regex": "HIT GOOD TRAP",
+      "enabled": true
+    },
+    {
+      "name": "microbench-2026-r2",
+      "image": "/nfs/home/youkunlin/uvhs-ci/workloads/nutshell/microbench-2026.bin",
+      "mode": "diff",
+      "ref_mode": "slow",
+      "timeout_sec": 300,
+      "ram_size": "128MB",
+      "pass_regex": "HIT GOOD TRAP",
+      "enabled": true
+    },
+    {
+      "name": "linux-full-disabled",
+      "image": "/nfs/home/youkunlin/uvhs-ci/workloads/nutshell/linux.bin",
+      "mode": "diff",
+      "ref_mode": "slow",
+      "timeout_sec": 1800,
+      "ram_size": "128MB",
+      "pass_regex": "HIT GOOD TRAP",
+      "enabled": false,
+      "skip_reason": "legacy 2020 linux image reserved for nightly profile"
+    }
+  ]
+}
