@@ -92,7 +92,7 @@ case "$DESIGN" in
     DEFAULT_RTL_INCLUDE="/nfs/home/youkunlin/workspace/cmn/external_llc/external_llc.f"
     DEFAULT_NEMU_SO="/nfs/home/youkunlin/workspace/minjie-playground/jobs/20261113-kmhv2-bwaves-lmul4-fork/artifacts/riscv64-nemu-interpreter-so"
     DEFAULT_DIFFTEST_REPO="https://github.com/klin02/difftest.git"
-    DEFAULT_DIFFTEST_REF="0addcc74bd0fb523dd2f150b2dfcf7cf81417558"
+    DEFAULT_DIFFTEST_REF="dc145b0c1734722c92db06837c0003ae0a097566"
     DEFAULT_PNR_STRATEGY="uv_placer_balance_slrs"
     DEFAULT_MIN_AVAIL_RAM_GB=85
     ;;
@@ -104,7 +104,7 @@ case "$DESIGN" in
     DEFAULT_RTL_INCLUDE=""
     DEFAULT_NEMU_SO="/nfs/home/youkunlin/workspace/minjie-v3-tuning/XiangShan/ready-to-run/riscv64-nemu-interpreter-so"
     DEFAULT_DIFFTEST_REPO="https://github.com/klin02/difftest.git"
-    DEFAULT_DIFFTEST_REF="0addcc74bd0fb523dd2f150b2dfcf7cf81417558"
+    DEFAULT_DIFFTEST_REF="dc145b0c1734722c92db06837c0003ae0a097566"
     DEFAULT_PNR_STRATEGY="uv_placer_balance_slrs"
     DEFAULT_MIN_AVAIL_RAM_GB=65
     ;;
