@@ -399,18 +399,26 @@ module core_def (
   wire        difftest_cfg_axilite_rready;
 
 `ifdef DIFFTEST_HOST_GBUS
-  // Dedicated 100 MHz GBus host clock derived from 80 MHz DDR refclk (clk7_p)
-  // via gbus_clk_wiz MMCM. Combine sys_rstn, rstn_sw4, and lock into one
-  // common active-low reset source synchronized into gbus_host_clk and ref_clk_i.
+  // Dedicated 100 MHz GBus host clock:
+  // - On U2.2, derived from 80 MHz DDR refclk (clk7_p) via gbus_clk_wiz MMCM.
+  // - On V1 (VP1902), clk7_p is driven directly as a dedicated 100 MHz global
+  //   clock because axi2ddr_noc does not consume clk7_p.
+  // Combine sys_rstn, rstn_sw4, and lock into one common active-low reset
+  // source synchronized into both gbus_host_clk and ref_clk_i.
   localparam bit DIFFTEST_STREAM_GATE_EN = 1'b0;
   wire gbus_host_clk;
   wire gbus_clk_locked;
+`ifdef UVHS_V1
+  assign gbus_host_clk   = ddr_clk_p;
+  assign gbus_clk_locked = 1'b1;
+`else
   gbus_clk_wiz u_gbus_clk_wiz (
       .clk_in1  (ddr_clk_p),
       .resetn   (rstn_sw4),
       .clk_out1 (gbus_host_clk),
       .locked   (gbus_clk_locked)
   );
+`endif
   wire gbus_cdc_rstn_async = sys_rstn & rstn_sw4 & gbus_clk_locked;
   (* ASYNC_REG = "TRUE" *) reg [2:0] gbus_rstn_sync_ff = 3'b000;
   always @(posedge gbus_host_clk or negedge gbus_cdc_rstn_async) begin
@@ -525,11 +533,17 @@ module core_def (
   wire [33:0] uvhs_ddr_araddr = cpu2ddr_m2s_araddr_off[33:0];
   wire [13:0] uvhs_ddr_bid;
   wire [13:0] uvhs_ddr_rid;
+`ifndef UVHS_V1
   wire        uvhs_ddr_user_rst;
+`endif
 
   assign cpu2ddr_s2m_bid     = {4'b0, uvhs_ddr_bid};
   assign cpu2ddr_s2m_rid     = {4'b0, uvhs_ddr_rid};
+`ifdef UVHS_V1
+  assign init_calib_complete = rstn_sw4;
+`else
   assign init_calib_complete = rstn_sw4 & ~uvhs_ddr_user_rst;
+`endif
 
   uvw_axi4_to_ddr4 U_UVHS_UVW_AXI4_TO_DDR4 (
       .ddr4ip_dut_axi_aclk    (ref_clk_i),
@@ -575,7 +589,13 @@ module core_def (
       .ddr4ip_dut_axi_rvalid  (cpu2ddr_s2m_rvalid),
       .ddr4ip_dut_axi_aclk_en (difftest_clock_gate_enable),
       .sysbus_ghbd_i          (256'b0),
-      .sysbus_ghbd_o          (),
+      .sysbus_ghbd_o          ()
+`ifdef UVHS_V1
+      ,
+      .sysbus_gsbd_i          (1024'b0),
+      .sysbus_gsbd_o          ()
+`else
+      ,
       .ddr4ip_ddr4_user_clk   (),
       .ddr4ip_ddr4_user_rst   (uvhs_ddr_user_rst),
       .FP_CLK_200M_P          (),
@@ -594,6 +614,7 @@ module core_def (
       .DDR4_DIMM_DQ           (),
       .DDR4_DIMM_DQS_N        (),
       .DDR4_DIMM_DQS_P        ()
+`endif
   );
 `else
   wire [`DDR_AXI_ADDR_WIDTH-1:0] jtag_ddr_awaddr = cpu2ddr_m2s_awaddr_off[`DDR_AXI_ADDR_WIDTH-1:0];
@@ -1016,7 +1037,9 @@ module core_def (
       .rom_axi_arprot     (),
       .rom_axi_arqos      (),
       .rom_axi_arready    (rom_axi_arready),
+`ifndef UVHS_V1
       .rom_axi_arregion   (),
+`endif
       .rom_axi_arsize     (),
       .rom_axi_arvalid    (rom_axi_arvalid),
       .rom_axi_awaddr     (rom_axi_awaddr),
@@ -1027,7 +1050,9 @@ module core_def (
       .rom_axi_awprot     (),
       .rom_axi_awqos      (),
       .rom_axi_awready    (rom_axi_awready),
+`ifndef UVHS_V1
       .rom_axi_awregion   (),
+`endif
       .rom_axi_awsize     (),
       .rom_axi_awvalid    (rom_axi_awvalid),
       .rom_axi_bready     (rom_axi_bready),

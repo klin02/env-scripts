@@ -14,6 +14,38 @@
 `endif
 
 module fpga_top_debug (
+`ifdef UVHS_V1
+   input                 clk8_p, // 1MHz clock
+`ifdef DIFFTEST_HOST_GBUS
+   input                 clk7_p, // 100MHz V1 GBus host clock
+`endif
+   input                 clk6_p, // UVHS UART 50MHz
+   input                 clk5_p, // CPU/SoC clock
+   input                 rstn_sw6,
+   input                 rstn_sw5,
+   input                 rstn_sw4
+);
+`ifndef DIFFTEST_HOST_GBUS
+wire clk7_p = 1'b0;
+`endif
+wire clk7_n = 1'b0;
+wire led0;
+wire led2;
+wire led3;
+`ifdef XS_UART
+wire uart0_sout;
+wire uart0_sin = 1'b1;
+wire uart1_sout;
+wire uart1_sin = 1'b1;
+wire uart2_sout;
+wire uart2_sin = 1'b1;
+`endif
+wire JTAG_TCK   = 1'b0;
+wire JTAG_TMS   = 1'b1;
+wire JTAG_TDI   = 1'b0;
+wire JTAG_TDO;
+wire JTAG_TRSTn = 1'b0;
+`else
    input                 clk8_p, // 1MHz clock
    input                 clk8_n,
    input                 clk7_p, // ddr 80MHz
@@ -86,6 +118,7 @@ module fpga_top_debug (
    inout                 SD_DATA3,
    input                 SD_DECT
 );
+`endif
 
 wire cpu_clk_src_i;
 wire ref_clk_i;
@@ -235,12 +268,14 @@ assign led2 = 1'b0;
 assign uart1_sout = 1'b0;
 assign uart2_sout = 1'b0;
 `endif
+`ifndef UVHS_V1
 assign SD_CLK   = 1'b0;
 assign SD_CMD   = 1'bz;
 assign SD_DATA0 = 1'bz;
 assign SD_DATA1 = 1'bz;
 assign SD_DATA2 = 1'bz;
 assign SD_DATA3 = 1'bz;
+`endif
 
 // JTAG
 wire io_systemjtag_jtag_TDO_data;
