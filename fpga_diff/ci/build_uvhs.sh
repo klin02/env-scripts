@@ -439,14 +439,15 @@ elif [[ "$DESIGN" == "xs-v2" || "$DESIGN" == "xs-v3" ]]; then
 fi
 
 [[ -f "$NEMU_SO_SRC" ]] || { echo "ERROR: NEMU REF .so not found: $NEMU_SO_SRC" >&2; exit 1; }
+NEMU_SYMS=$(nm -D "$NEMU_SO_SRC")
 for sym in difftest_init difftest_exec difftest_memcpy difftest_csrcpy difftest_display; do
-  if ! nm -D "$NEMU_SO_SRC" | grep -qE "[[:space:]]T[[:space:]]+${sym}$"; then
+  if ! grep -qE "[[:space:]]T[[:space:]]+${sym}$" <<< "$NEMU_SYMS"; then
     echo "ERROR: NEMU REF .so missing required symbol: $sym ($NEMU_SO_SRC)" >&2
     exit 1
   fi
 done
 NEMU_FAST_REF=0
-if nm -D "$NEMU_SO_SRC" | grep -qE "[[:space:]]T[[:space:]]+difftest_set_exec_mode$"; then
+if grep -qE "[[:space:]]T[[:space:]]+difftest_set_exec_mode$" <<< "$NEMU_SYMS"; then
   NEMU_FAST_REF=1
 fi
 echo "INFO: NEMU REF .so verified: $NEMU_SO_SRC (fast_ref=$NEMU_FAST_REF)"
