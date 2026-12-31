@@ -1,0 +1,77 @@
+{
+  "design": "nutshell",
+  "cpu": "nutshell",
+  "ram_size": "128MB",
+  "ref_mode": "fork",
+  "sample_count": 2,
+  "smoke": [
+    {
+      "name": "nutshell-am-hello",
+      "image": "/nfs/home/youkunlin/uvhs-ci/workloads/nutshell/nutshell-am-hello.bin",
+      "mode": "diff",
+      "timeout_sec": 180,
+      "ram_size": "128MB",
+      "pass_regex": "HIT GOOD TRAP",
+      "enabled": true
+    },
+    {
+      "name": "microbench",
+      "image": "/nfs/home/youkunlin/uvhs-ci/workloads/nutshell/microbench.bin",
+      "mode": "diff",
+      "timeout_sec": 300,
+      "ram_size": "128MB",
+      "pass_regex": "HIT GOOD TRAP",
+      "enabled": true
+    }
+  ],
+  "pool": [
+    {
+      "name": "linux-boot-smoke",
+      "image": "/nfs/home/youkunlin/uvhs-ci/workloads/nutshell/linux.bin",
+      "mode": "diff",
+      "timeout_sec": 600,
+      "ram_size": "128MB",
+      "max_instr": 20000000,
+      "pass_regex": "(HIT GOOD TRAP|EXCEEDING INSTR LIMIT)",
+      "enabled": true
+    },
+    {
+      "name": "am-hello-nodiff",
+      "image": "/nfs/home/youkunlin/uvhs-ci/workloads/nutshell/nutshell-am-hello.bin",
+      "mode": "no-diff",
+      "timeout_sec": 180,
+      "ram_size": "128MB",
+      "pass_regex": "HIT GOOD TRAP",
+      "enabled": true
+    },
+    {
+      "name": "microbench-nodiff",
+      "image": "/nfs/home/youkunlin/uvhs-ci/workloads/nutshell/microbench.bin",
+      "mode": "no-diff",
+      "timeout_sec": 300,
+      "ram_size": "128MB",
+      "pass_regex": "HIT GOOD TRAP",
+      "enabled": true
+    },
+    {
+      "name": "microbench-fast",
+      "image": "/nfs/home/youkunlin/uvhs-ci/workloads/nutshell/microbench.bin",
+      "mode": "diff",
+      "ref_mode": "fast",
+      "timeout_sec": 300,
+      "ram_size": "128MB",
+      "pass_regex": "HIT GOOD TRAP",
+      "enabled": true
+    },
+    {
+      "name": "linux-full-disabled",
+      "image": "/nfs/home/youkunlin/uvhs-ci/workloads/nutshell/linux.bin",
+      "mode": "diff",
+      "timeout_sec": 1800,
+      "ram_size": "128MB",
+      "pass_regex": "HIT GOOD TRAP",
+      "enabled": false,
+      "skip_reason": "full linux boot reserved for nightly profile"
+    }
+  ]
+}
