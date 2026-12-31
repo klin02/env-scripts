@@ -78,6 +78,9 @@ set uvhs_host_path_names {
     core_def/U_CPU_TOP/u_XSTop/difftest_memCtrl
     core_def/U_CPU_TOP/u_XSTop/soc/time_sink
 }
+set uvhs_optional_host_path_names {
+    core_def/U_CPU_TOP/u_difftest_ctrl
+}
 if {$uvhs_hostif eq "XDMA"} {
     lappend uvhs_host_path_names core_def/xdma_ep_i
 } elseif {$uvhs_hostif eq "GBUS"} {
@@ -209,6 +212,7 @@ if {[llength $uvhs_xiangshan_cell] == 1} {
         }
     }
     set uvhs_host_path_cells [concat $uvhs_host_path_cells \
+        [uvhs_existing_cells $uvhs_optional_host_path_names] \
         $uvhs_nocmisc_f2_cells]
     set uvhs_f0_cells [concat $uvhs_f0_cells $uvhs_memory_path_cells \
         $uvhs_config_path_cells]
@@ -302,6 +306,7 @@ unset -nocomplain uvhs_ddr_cell uvhs_ddr_connector uvhs_flash_gbus_cell \
     uvhs_memory_root_cells uvhs_memory_path_names uvhs_memory_path_cells \
     uvhs_config_path_names uvhs_config_path_cells \
     uvhs_host_path_names uvhs_host_path_cells \
+    uvhs_optional_host_path_names \
     uvhs_gbus_host_path_names uvhs_gbus_host_path_name \
     uvhs_gbus_host_path_cell uvhs_gbus_host_cells uvhs_missing_gbus_host_cells \
     uvhs_hostif \
