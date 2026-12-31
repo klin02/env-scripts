@@ -79,6 +79,7 @@ BOOM_DIFFTEST_CONFIG=${BOOM_DIFFTEST_CONFIG:-ESBIFDU}
 BOOM_MILL_VERSION=${BOOM_MILL_VERSION:-0.12.3}
 BOOM_JOBS=${BOOM_JOBS:-8}
 BOOM_DEFAULT_NEMU_SO="/nfs/home/youkunlin/workspace/minjie-playground/ready-to-run/boom100-pr185-linux-coremark-20261025/reference/ordinary/riscv64-nemu-interpreter-so"
+DIFFTEST_HOST_FALLBACK_REF=${DIFFTEST_HOST_FALLBACK_REF:-9bb96358532968f2028b9c5930866d871f45b854}
 ANCHOR_ROOT=${ANCHOR_ROOT:-/nfs/home/youkunlin/uvhs-ci/anchors}
 if [[ "$DESIGN" == "boom" ]]; then
   UVHS_PNR_MAX_THREADS=${UVHS_PNR_MAX_THREADS:-8}
@@ -298,14 +299,30 @@ print(f"INFO: flattened NutShell SimTop.sv AXI ports ({len(st_ports)} ports, 0 m
 PY
 
   echo "--- [3/5] Build fpga-host (GBus/XDMA relay-capable) ---"
-  NOOP_HOME="$RELEASE_HOME" DESIGN_DIR="$RELEASE_HOME" make -C "$RELEASE_HOME/difftest" fpga-host \
+  HOST_BUILD_HOME="$RELEASE_HOME"
+  if [[ ! -f "$RELEASE_HOME/difftest/src/test/csrc/plugin/fpga-relay/host/fpga_relay.h" ]]; then
+    echo "INFO: BOOM difftest@$DIFFTEST_SHA lacks fpga-relay host client; building fpga-host from difftest@${DIFFTEST_HOST_FALLBACK_REF:0:9}"
+    HOST_BUILD_HOME="$STAGE_DIR/host-difftest-build"
+    rm -rf "$HOST_BUILD_HOME"
+    mkdir -p "$HOST_BUILD_HOME/build/generated-src" "$HOST_BUILD_HOME/difftest"
+    cp -a "$RELEASE_HOME/build/generated-src/"* "$HOST_BUILD_HOME/build/generated-src/"
+    git -C "$HOST_BUILD_HOME/difftest" init -q
+    git -C "$HOST_BUILD_HOME/difftest" remote add origin https://github.com/OpenXiangShan/difftest.git
+    git -C "$HOST_BUILD_HOME/difftest" fetch --depth 1 origin "$DIFFTEST_HOST_FALLBACK_REF"
+    git -C "$HOST_BUILD_HOME/difftest" checkout -q FETCH_HEAD
+  fi
+  NOOP_HOME="$HOST_BUILD_HOME" DESIGN_DIR="$HOST_BUILD_HOME" make -C "$HOST_BUILD_HOME/difftest" fpga-host \
     RELEASE=1 FPGA=1 DIFFTEST_PERFCNT=1 USE_XDMA_H2C=1 \
     USE_THREAD_MEMPOOL=1 DIFFTEST_FAST_REF=1 DIFFTEST_FORK_REF=1 \
     2>&1 | tee "$LOG_DIR/03-fpga-host.log"
-  FPGA_HOST_BIN="$RELEASE_HOME/build/fpga-host"
+  FPGA_HOST_BIN="$HOST_BUILD_HOME/build/fpga-host"
   [[ -x "$FPGA_HOST_BIN" ]] || { echo "ERROR: fpga-host binary missing: $FPGA_HOST_BIN" >&2; exit 1; }
   if ldd "$FPGA_HOST_BIN" | grep -q libuvgbus; then
     echo "ERROR: fpga-host must NOT link libuvgbus.so" >&2
+    exit 1
+  fi
+  if ! strings "$FPGA_HOST_BIN" | grep -q FPGA_RELAY_LISTEN; then
+    echo "ERROR: fpga-host lacks FPGA relay support (missing FPGA_RELAY_LISTEN)" >&2
     exit 1
   fi
 
@@ -371,14 +388,30 @@ print(f"INFO: verified BOOM SimTop.sv ports ({len(st_ports)} ports, 0 missing vs
 PY
 
   echo "--- [3/5] Build fpga-host (GBus/XDMA relay-capable) ---"
-  NOOP_HOME="$RELEASE_HOME" DESIGN_DIR="$RELEASE_HOME" make -C "$RELEASE_HOME/difftest" fpga-host \
+  HOST_BUILD_HOME="$RELEASE_HOME"
+  if [[ ! -f "$RELEASE_HOME/difftest/src/test/csrc/plugin/fpga-relay/host/fpga_relay.h" ]]; then
+    echo "INFO: BOOM difftest@$DIFFTEST_SHA lacks fpga-relay host client; building fpga-host from difftest@${DIFFTEST_HOST_FALLBACK_REF:0:9}"
+    HOST_BUILD_HOME="$STAGE_DIR/host-difftest-build"
+    rm -rf "$HOST_BUILD_HOME"
+    mkdir -p "$HOST_BUILD_HOME/build/generated-src" "$HOST_BUILD_HOME/difftest"
+    cp -a "$RELEASE_HOME/build/generated-src/"* "$HOST_BUILD_HOME/build/generated-src/"
+    git -C "$HOST_BUILD_HOME/difftest" init -q
+    git -C "$HOST_BUILD_HOME/difftest" remote add origin https://github.com/OpenXiangShan/difftest.git
+    git -C "$HOST_BUILD_HOME/difftest" fetch --depth 1 origin "$DIFFTEST_HOST_FALLBACK_REF"
+    git -C "$HOST_BUILD_HOME/difftest" checkout -q FETCH_HEAD
+  fi
+  NOOP_HOME="$HOST_BUILD_HOME" DESIGN_DIR="$HOST_BUILD_HOME" make -C "$HOST_BUILD_HOME/difftest" fpga-host \
     RELEASE=1 FPGA=1 DIFFTEST_PERFCNT=1 USE_XDMA_H2C=1 \
     USE_THREAD_MEMPOOL=1 DIFFTEST_FAST_REF=1 DIFFTEST_FORK_REF=1 \
     2>&1 | tee "$LOG_DIR/03-fpga-host.log"
-  FPGA_HOST_BIN="$RELEASE_HOME/build/fpga-host"
+  FPGA_HOST_BIN="$HOST_BUILD_HOME/build/fpga-host"
   [[ -x "$FPGA_HOST_BIN" ]] || { echo "ERROR: fpga-host binary missing: $FPGA_HOST_BIN" >&2; exit 1; }
   if ldd "$FPGA_HOST_BIN" | grep -q libuvgbus; then
     echo "ERROR: fpga-host must NOT link libuvgbus.so" >&2
+    exit 1
+  fi
+  if ! strings "$FPGA_HOST_BIN" | grep -q FPGA_RELAY_LISTEN; then
+    echo "ERROR: fpga-host lacks FPGA relay support (missing FPGA_RELAY_LISTEN)" >&2
     exit 1
   fi
 
