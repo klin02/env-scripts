@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
   cat >&2 <<'EOF'
-Usage: build_uvhs.sh [--check-only]
+Usage: build_uvhs.sh [--check-only | --frontend-only]
 
 Environment variables:
   DESIGN                   nutshell | xiangshan | xs-v2 | xs-v3 (default: nutshell)
@@ -16,6 +16,8 @@ Environment variables:
   FORCE_BUILD              0 | 1 (default: 0)
   WORK_ROOT                Local NVMe build root (default: /var/tmp/uvhs-ci-work)
   HEAVY_BUILD_LOCK         Per-host flock file serializing heavy UVHS/Vivado PnR (default: /var/tmp/uvhs-ci-heavy-build.lock)
+  MIN_AVAIL_RAM_GB         Minimum MemAvailable (GiB) required before launching uvhs PnR (default: 85 xs-v2, 65 xs-v3, 35 nutshell)
+  RAM_WAIT_TIMEOUT_SEC     Max seconds to wait for MIN_AVAIL_RAM_GB (default: 14400)
   ARTIFACT_REMOTE          Remote SSH host:root (default: hejian-1902:/rd_scratch/uvhs-ci)
   NFS_BUNDLE_ROOT          Shared NFS compact bundle root (default: /nfs/home/youkunlin/uvhs-ci/bundles)
   ANCHOR_ROOT              Persistent local NVMe root for golden incremental PnR anchors (default: /var/tmp/uvhs-ci-anchors)
@@ -50,9 +52,11 @@ EOF
 }
 
 CHECK_ONLY=0
+FRONTEND_ONLY=0
 while (( $# )); do
   case "$1" in
     --check-only) CHECK_ONLY=1 ;;
+    --frontend-only) FRONTEND_ONLY=1 ;;
     -h|--help) usage ;;
     *) echo "ERROR: unknown argument: $1" >&2; usage ;;
   esac
@@ -77,6 +81,7 @@ case "$DESIGN" in
     DEFAULT_CPU=nutshell
     DEFAULT_SLOT=b0.f3
     DEFAULT_PNR_STRATEGY="uv_high_fanout_explore"
+    DEFAULT_MIN_AVAIL_RAM_GB=35
     ;;
   xs-v2|xiangshan)
     DESIGN=xs-v2
@@ -89,6 +94,7 @@ case "$DESIGN" in
     DEFAULT_DIFFTEST_REPO="https://github.com/klin02/difftest.git"
     DEFAULT_DIFFTEST_REF="0addcc74bd0fb523dd2f150b2dfcf7cf81417558"
     DEFAULT_PNR_STRATEGY="uv_placer_balance_slrs"
+    DEFAULT_MIN_AVAIL_RAM_GB=85
     ;;
   xs-v3)
     DEFAULT_CPU=kmh
@@ -100,6 +106,7 @@ case "$DESIGN" in
     DEFAULT_DIFFTEST_REPO="https://github.com/klin02/difftest.git"
     DEFAULT_DIFFTEST_REF="0addcc74bd0fb523dd2f150b2dfcf7cf81417558"
     DEFAULT_PNR_STRATEGY="uv_placer_balance_slrs"
+    DEFAULT_MIN_AVAIL_RAM_GB=65
     ;;
   *)
     echo "ERROR: unsupported DESIGN=$DESIGN (expected nutshell, xs-v2, xs-v3, or xiangshan)" >&2
@@ -135,6 +142,8 @@ UVHS_V1_GLOBAL_CLOCKS=${UVHS_V1_GLOBAL_CLOCKS:-$DEFAULT_CLOCKS}
 FORCE_BUILD=${FORCE_BUILD:-0}
 WORK_ROOT=${WORK_ROOT:-/var/tmp/uvhs-ci-work}
 HEAVY_BUILD_LOCK=${HEAVY_BUILD_LOCK:-/var/tmp/uvhs-ci-heavy-build.lock}
+MIN_AVAIL_RAM_GB=${MIN_AVAIL_RAM_GB:-$DEFAULT_MIN_AVAIL_RAM_GB}
+RAM_WAIT_TIMEOUT_SEC=${RAM_WAIT_TIMEOUT_SEC:-14400}
 ARTIFACT_REMOTE=${ARTIFACT_REMOTE:-hejian-1902:/rd_scratch/uvhs-ci}
 NFS_BUNDLE_ROOT=${NFS_BUNDLE_ROOT:-/nfs/home/youkunlin/uvhs-ci/bundles}
 ANCHOR_ROOT=${ANCHOR_ROOT:-/var/tmp/uvhs-ci-anchors}
@@ -479,8 +488,13 @@ if [[ -f "$COMPAT_PCRE" ]]; then
   export LD_LIBRARY_PATH="$(dirname "$COMPAT_PCRE")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 fi
 
+UVHS_TARGET=uvhs
+if (( FRONTEND_ONLY )); then
+  UVHS_TARGET=uvhs_frontend
+fi
+
 MAKE_UVHS_ARGS=(
-  -C "$ENV_SCRIPTS_DIR/fpga_diff" uvhs
+  -C "$ENV_SCRIPTS_DIR/fpga_diff" "$UVHS_TARGET"
   ENV_SCRIPTS_HOME="$STAGE_DIR/uvhs-out"
   FPGA_BACKEND=uvhs
   UVHS_PLATFORM=V1
@@ -514,22 +528,46 @@ if [[ -n "$ANCHOR_DCP_USED" ]]; then
 fi
 
 # Host-wide OOM guard: serialize heavy UVHS/Vivado PnR across parallel repos on 125 GiB x3d hosts.
-mkdir -p "$(dirname "$HEAVY_BUILD_LOCK")"
-echo "INFO: waiting for host-wide heavy build lock: $HEAVY_BUILD_LOCK"
-LOCK_WAIT_START=$(date +%s)
-exec 9>"$HEAVY_BUILD_LOCK"
-flock -x 9
-LOCK_WAIT_SEC=$(( $(date +%s) - LOCK_WAIT_START ))
-echo "INFO: acquired $HEAVY_BUILD_LOCK after ${LOCK_WAIT_SEC}s"
-free -h || true
+if (( ! FRONTEND_ONLY )); then
+  mkdir -p "$(dirname "$HEAVY_BUILD_LOCK")"
+  echo "INFO: waiting for host-wide heavy build lock: $HEAVY_BUILD_LOCK"
+  LOCK_WAIT_START=$(date +%s)
+  exec 9>"$HEAVY_BUILD_LOCK"
+  flock -x 9
+  LOCK_WAIT_SEC=$(( $(date +%s) - LOCK_WAIT_START ))
+  echo "INFO: acquired $HEAVY_BUILD_LOCK after ${LOCK_WAIT_SEC}s"
+  RAM_WAIT_DEADLINE=$(( $(date +%s) + RAM_WAIT_TIMEOUT_SEC ))
+  while :; do
+    avail_kb=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
+    avail_gb=$(( avail_kb / 1024 / 1024 ))
+    if (( avail_gb >= MIN_AVAIL_RAM_GB )); then
+      echo "INFO: MemAvailable=${avail_gb} GiB >= MIN_AVAIL_RAM_GB=${MIN_AVAIL_RAM_GB} GiB; starting UVHS PnR"
+      break
+    fi
+    if (( $(date +%s) >= RAM_WAIT_DEADLINE )); then
+      echo "ERROR: timed out waiting for MemAvailable >= ${MIN_AVAIL_RAM_GB} GiB (current=${avail_gb} GiB)" >&2
+      flock -u 9 || true
+      exec 9>&-
+      exit 1
+    fi
+    echo "INFO: MemAvailable=${avail_gb} GiB < MIN_AVAIL_RAM_GB=${MIN_AVAIL_RAM_GB} GiB; sleeping 60s before starting UVHS PnR"
+    sleep 60
+  done
+  free -h || true
+else
+  LOCK_WAIT_SEC=0
+  free -h || true
+fi
 
 UVHS_RC=0
 "${TIME_CMD[@]}" make "${MAKE_UVHS_ARGS[@]}" 2>&1 | tee "$LOG_DIR/05-uvhs.log" || UVHS_RC=$?
 
-# Release heavy build lock immediately after UVHS/Vivado exits.
-flock -u 9 || true
-exec 9>&-
-echo "INFO: released $HEAVY_BUILD_LOCK (uvhs_rc=$UVHS_RC)"
+if (( ! FRONTEND_ONLY )); then
+  # Release heavy build lock immediately after UVHS/Vivado exits.
+  flock -u 9 || true
+  exec 9>&-
+  echo "INFO: released $HEAVY_BUILD_LOCK (uvhs_rc=$UVHS_RC)"
+fi
 
 if (( UVHS_RC != 0 )); then
   exit "$UVHS_RC"
@@ -540,6 +578,14 @@ BACKEND_LOG="$UVHS_WORK_DIR/backend_run.log"
 HW_DAT="$UVHS_WORK_DIR/hw.dat"
 
 [[ -f "$FRONTEND_LOG" ]] && cp -f "$FRONTEND_LOG" "$LOG_DIR/frontend_run.log"
+if (( FRONTEND_ONLY )); then
+  grep -Fxq UVHS_FRONTEND_SUCCESS "$FRONTEND_LOG" || {
+    echo "ERROR: UVHS frontend did not report UVHS_FRONTEND_SUCCESS" >&2
+    exit 1
+  }
+  echo "UVHS_CI_FRONTEND_ONLY_SUCCESS bundle_id=$BUNDLE_ID"
+  exit 0
+fi
 [[ -f "$BACKEND_LOG" ]] && cp -f "$BACKEND_LOG" "$LOG_DIR/backend_run.log"
 
 FRONTEND_OK=0
