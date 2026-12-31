@@ -16,7 +16,7 @@ Environment variables:
   FORCE_BUILD              0 | 1 (default: 0)
   WORK_ROOT                Local NVMe build root (default: /var/tmp/uvhs-ci-work)
   HEAVY_BUILD_LOCK         Per-host flock file serializing heavy UVHS/Vivado PnR (default: /var/tmp/uvhs-ci-heavy-build.lock)
-  MIN_AVAIL_RAM_GB         Minimum MemAvailable (GiB) required before launching uvhs PnR (default: 85 xs-v2, 65 xs-v3, 35 nutshell)
+  MIN_AVAIL_RAM_GB         Minimum MemAvailable (GiB) required before launching uvhs PnR (default: 85 xs-v2/xs-v3, 35 nutshell)
   RAM_WAIT_TIMEOUT_SEC     Max seconds to wait for MIN_AVAIL_RAM_GB (default: 14400)
   ARTIFACT_REMOTE          Remote SSH host:root (default: hejian-1902:/rd_scratch/uvhs-ci)
   NFS_BUNDLE_ROOT          Shared NFS compact bundle root (default: /nfs/home/youkunlin/uvhs-ci/bundles)
@@ -106,7 +106,7 @@ case "$DESIGN" in
     DEFAULT_DIFFTEST_REPO="https://github.com/klin02/difftest.git"
     DEFAULT_DIFFTEST_REF="dc145b0c1734722c92db06837c0003ae0a097566"
     DEFAULT_PNR_STRATEGY="uv_placer_balance_slrs"
-    DEFAULT_MIN_AVAIL_RAM_GB=65
+    DEFAULT_MIN_AVAIL_RAM_GB=85
     ;;
   *)
     echo "ERROR: unsupported DESIGN=$DESIGN (expected nutshell, xs-v2, xs-v3, or xiangshan)" >&2
