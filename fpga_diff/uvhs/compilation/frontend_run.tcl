@@ -67,9 +67,10 @@ proc uvhs::start_frontend_shell_compat {} {
         error "UVHS shell compatibility helper not found: $helper"
     }
     set module_makefile [file join [pwd] hw.dat Synthesis Uvsyn Script module.makefile]
-    if {[string toupper [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]] eq "GBUS"} {
-        # Do not let the GBus compatibility helper keep the frontend output pipe
-        # open after uv_shell exits.
+    if {[string toupper [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]] eq "GBUS" ||
+        [string toupper [uvhs::env_or_default UVHS_PLATFORM U2.2]] eq "V1"} {
+        # Do not let the background compatibility helper hold the frontend
+        # output pipe open after uv_shell/uvhs2_shell exits.
         set module_log [file join [pwd] uvhs_module_shell_compat.log]
         exec bash $helper wait-module $module_makefile > $module_log < /dev/null 2>@1 &
     } else {
@@ -83,10 +84,16 @@ set_option syn.computeFeCheckSum true
 
 set_parallel_option -max_threads 4 -max_processes 16 -label frontend
 set_parallel_option -max_threads 16 -label runtime
-if {[string toupper [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]] eq "GBUS"} {
-    # The GBus protected-IP worker makefiles use bash-only redirection.
+if {[string toupper [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]] eq "GBUS" ||
+    [string toupper [uvhs::env_or_default UVHS_PLATFORM U2.2]] eq "V1"} {
+    # Protected-IP and V1 liberty-gen worker makefiles use bash-only redirection
+    # (`>& exec.log`) and invoke `patched_vivado` (bash syntax with `#!/bin/sh`).
     set ::env(SHELL) /bin/bash
-    set ::env(MAKE) /usr/bin/make
+    if {[info exists ::env(UVHS_COMPAT_BIN)] && [file executable [file join $::env(UVHS_COMPAT_BIN) make]]} {
+        set ::env(MAKE) [file join $::env(UVHS_COMPAT_BIN) make]
+    } else {
+        set ::env(MAKE) /usr/bin/make
+    }
     set ::env(BASH_ENV) ""
 }
 
@@ -104,10 +111,24 @@ set_option signal.uhd.sampling_clock.allow_local_clock true
 
 set design_top fpga_top_debug
 set ddr_inst_path ${design_top}.core_def.U_UVHS_UVW_AXI4_TO_DDR4
-create_system_design -name VU19P_X4 -platform U2.2
+set uvhs_platform [string toupper [uvhs::env_or_default UVHS_PLATFORM U2.2]]
+set uvhs_hostif [string toupper [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]]
+set uvhs_no_diff [uvhs::env_or_default NO_DIFF 0]
 
-uvhs::source_required assemble.tcl
-uvhs::source_required assign_pin.tcl
+if {$uvhs_platform eq "V1"} {
+    create_system_design -name VP1902_X4 -platform V1
+    set v1_global_clocks [string trim [uvhs::env_or_default UVHS_V1_GLOBAL_CLOCKS "14 15 16 17"]]
+    if {$v1_global_clocks ne ""} {
+        set_option binding.global.clock.list $v1_global_clocks
+        puts "INFO: UVHS V1 binding.global.clock.list = {$v1_global_clocks}"
+    }
+    uvhs::source_required assemble_v1.tcl
+    puts "INFO: UVHS V1 pin assignment uses global clock/reset bindings and on-board NoC DDR"
+} else {
+    create_system_design -name VU19P_X4 -platform U2.2
+    uvhs::source_required assemble.tcl
+    uvhs::source_required assign_pin.tcl
+}
 set probe_script [uvhs::env_or_default UVHS_PROBE_TCL ""]
 if {$probe_script ne ""} {
     set probe_script [file normalize $probe_script]
@@ -124,7 +145,9 @@ foreach reset_port {rstn_sw6 rstn_sw5 rstn_sw4} {
 
 uvhs::import_blackbox blk_mem_gen_0 ./rtl/soc/blk_mem_gen_0.dcp
 uvhs::import_blackbox AXI_bridge ./rtl/soc/AXI_bridge.dcp
-if {[string toupper [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]] eq "XDMA"} {
+if {$uvhs_no_diff == 1} {
+    puts "INFO: NO_DIFF=1: skip xdma_ep, generalBD, and gbus_clk_wiz blackbox imports"
+} elseif {$uvhs_hostif eq "XDMA"} {
     uvhs::import_blackbox xdma_ep ./rtl/device/pcie/xdma_ep.dcp
 } else {
     # GeneralBD must be registered as a UVHS general-bus endpoint. Use the
@@ -132,16 +155,26 @@ if {[string toupper [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]] eq "XDMA"} {
     # metadata.
     uvhs::import_blackbox generalBD ./rtl/soc/generalBD.dcp \
         -clock_enable_pairs {i_clk i_clk_en 1} -generalbd
-    uvhs::import_blackbox gbus_clk_wiz ./rtl/soc/gbus_clk_wiz.dcp
-    puts "INFO: skip xdma_ep blackbox import for DiffTest host interface [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]"
+    if {$uvhs_platform ne "V1"} {
+        uvhs::import_blackbox gbus_clk_wiz ./rtl/soc/gbus_clk_wiz.dcp
+    } else {
+        puts "INFO: V1 GBUS uses direct global clock clk7_p; skip gbus_clk_wiz import"
+    }
+    puts "INFO: skip xdma_ep blackbox import for DiffTest host interface $uvhs_hostif"
 }
 uvhs::import_blackbox uvw_general_bus \
     ./rtl/soc/uvw_general_bus/uvw_general_bus.dcp \
     -clock_enable_pairs {dut_axi_aclk dut_axi_aclk_en 1}
-uvhs::import_ip uvw_axi4_to_ddr4 ./rtl/soc/uvw_axi4_to_ddr4.dcp \
-    ./rtl/soc/uvw_axi4_to_ddr4_Stub.v \
-    -clock_enable_pairs {ddr4ip_dut_axi_aclk ddr4ip_dut_axi_aclk_en 1} \
-    -script_file {prePlace ./script/uvw_axi4_to_ddr4_pblock.tcl}
+if {$uvhs_platform eq "V1"} {
+    uvhs::import_ip uvw_axi4_to_ddr4 ./rtl/soc/uvw_axi4_to_ddr4.dcp \
+        ./rtl/soc/uvw_axi4_to_ddr4_Stub.v \
+        -clock_enable_pairs {ddr4ip_dut_axi_aclk ddr4ip_dut_axi_aclk_en 1}
+} else {
+    uvhs::import_ip uvw_axi4_to_ddr4 ./rtl/soc/uvw_axi4_to_ddr4.dcp \
+        ./rtl/soc/uvw_axi4_to_ddr4_Stub.v \
+        -clock_enable_pairs {ddr4ip_dut_axi_aclk ddr4ip_dut_axi_aclk_en 1} \
+        -script_file {prePlace ./script/uvw_axi4_to_ddr4_pblock.tcl}
+}
 
 set filelist ./rtl/filelist.f
 if {![file exists $filelist]} {
@@ -153,7 +186,7 @@ uvhs::start_frontend_shell_compat
 synthesize_design -parallel_option frontend
 save_working_space
 uvhs::register_runtime_memory hw.dat $ddr_inst_path
-if {[string toupper [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]] eq "GBUS"} {
+if {$uvhs_no_diff != 1 && $uvhs_hostif eq "GBUS"} {
     set fpga_diff_gbus_clk_file [file join hw.dat fpga_diff_gbus_host_clk_hz]
     set fpga_diff_gbus_clk_fp [open $fpga_diff_gbus_clk_file w]
     puts $fpga_diff_gbus_clk_fp $uvhs::gbus_host_clk_hz

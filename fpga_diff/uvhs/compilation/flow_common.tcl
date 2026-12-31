@@ -23,4 +23,22 @@ namespace eval uvhs {
         puts "INFO: source $file"
         uplevel #0 [list source $file]
     }
+
+    proc v1_keep_fpgas {} {
+        set known {b0.f0 b0.f1 b0.f2 b0.f3}
+        set keep {}
+        foreach fpga [split [env_or_default UVHS_KEEP_FPGAS b0.f3]] {
+            set fpga [string tolower [string trim $fpga]]
+            if {$fpga ne "" && [lsearch -exact $keep $fpga] < 0} {
+                if {[lsearch -exact $known $fpga] < 0} {
+                    error "UVHS_KEEP_FPGAS contains unknown V1 FPGA '$fpga'"
+                }
+                lappend keep $fpga
+            }
+        }
+        if {![llength $keep]} {
+            error "UVHS_KEEP_FPGAS must list at least one FPGA for V1"
+        }
+        return $keep
+    }
 }
