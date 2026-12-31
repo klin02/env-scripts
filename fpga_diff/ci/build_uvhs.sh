@@ -211,7 +211,7 @@ BUILD_DESIGN_DIR="$DESIGN_DIR"
 if [[ "$DESIGN" == "nutshell" ]]; then
   echo "--- [1/5] Generate NutShell Verilog (BOARD=fpgadiff CORE=$NUTSHELL_CORE) ---"
   rm -rf "$BUILD_DESIGN_DIR/build/rtl" "$BUILD_DESIGN_DIR/build/generated-src"
-  make -C "$BUILD_DESIGN_DIR" sim-verilog \
+  NOOP_HOME="$BUILD_DESIGN_DIR" make -C "$BUILD_DESIGN_DIR" sim-verilog \
     BOARD=fpgadiff CORE="$NUTSHELL_CORE" \
     MILL_ARGS="$NUTSHELL_MILL_ARGS" \
     2>&1 | tee "$LOG_DIR/01-verilog.log"
