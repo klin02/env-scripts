@@ -386,15 +386,14 @@ elif [[ "$DESIGN" == "xs-v2" || "$DESIGN" == "xs-v3" ]]; then
     --split-verilog
     --dump-fir
     --fpga-platform
-    --disable-all
-    --remove-assert
-    --disable-clockgate
   )
   if [[ "$XS_EXTERNAL_LLC" == "1" ]]; then
     TOPMAIN_ARGS+=(--external-llc)
   fi
   if [[ "$DESIGN" == "xs-v3" ]]; then
     TOPMAIN_ARGS+=(--firtool-opt "--default-layer-specialization=disable")
+  else
+    TOPMAIN_ARGS+=(--disable-all --remove-assert --disable-clockgate)
   fi
   (
     cd "$BUILD_DESIGN_DIR"
