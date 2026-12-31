@@ -159,6 +159,13 @@ PY
   exit 0
 fi
 
+# Ensure user-local toolchains (mill, gh) are discoverable on self-hosted runners.
+for extra_bin in "$HOME/.local/bin" "/nfs/home/youkunlin/.local/bin" "/nfs/home/youkunlin/.nvm/versions/node/v24.15.0/bin"; do
+  if [[ -d "$extra_bin" && ":$PATH:" != *":$extra_bin:"* ]]; then
+    export PATH="$extra_bin:$PATH"
+  fi
+done
+
 # Preflight required environment variables and tools.
 for var in UV_ROOT UV_XILINX_VIVADO UV_LICENSE; do
   if [[ -z "${!var:-}" ]]; then
