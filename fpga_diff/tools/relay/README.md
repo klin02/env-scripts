@@ -27,6 +27,9 @@ variables:
     FPGA_RELAY_DAEMON=fpga-xdma-relay  # defaults to fpga-gbus-relay for GBUS
     FPGA_RELAY_LISTEN=            # derive compute IPv4 from SSH
     FPGA_RELAY_PORT=55273
+    FPGA_RELAY_SSH_TIMEOUT=35         # SSH ConnectTimeout (seconds)
+    FPGA_RELAY_SSH_ALIVE_INTERVAL=15  # SSH ServerAliveInterval (seconds)
+    FPGA_RELAY_SSH_ALIVE_COUNT=4      # SSH ServerAliveCountMax
     FPGA_RELAY_COMPRESSED_POOL=1  # enabled by default in fpga-host (set 0 to disable)
     FPGA_RELAY_POOL_MB=           # optional slab ring override (16..4096 MiB, power of two)
     GBUS_HOST=127.0.0.1           # GBUS only: local runtime daemon address

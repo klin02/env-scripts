@@ -95,7 +95,7 @@ proc uvhs_release_cpu_after_memory {} {
     query -reset
 }
 
-proc uvhs_find_gbus_endpoint {} {
+proc uvhs_find_gbus_endpoint {{flash_instance_override ""}} {
     set ip_info [query -ipinfo -tclobj]
     set flash_fpga [expr {[info exists ::env(UVHS_FLASH_FPGA)] ? [string tolower [string trim $::env(UVHS_FLASH_FPGA)]] : ""}]
     if {$flash_fpga eq "" && [info exists ::uvhs_db_path] && $::uvhs_db_path ne ""} {
@@ -109,7 +109,10 @@ proc uvhs_find_gbus_endpoint {} {
     if {$flash_fpga ne "" && ![regexp {^f[0-9]+$} $flash_fpga]} {
         error "UVHS_FLASH_FPGA must be of the form f<N>, got '$flash_fpga'"
     }
-    set flash_instance [expr {[info exists ::env(UVHS_FLASH_INSTANCE)] ? [string trim $::env(UVHS_FLASH_INSTANCE)] : ""}]
+    set flash_instance [string trim $flash_instance_override]
+    if {$flash_instance eq "" && [info exists ::env(UVHS_FLASH_INSTANCE)]} {
+        set flash_instance [string trim $::env(UVHS_FLASH_INSTANCE)]
+    }
     if {$flash_instance ne "" && ![regexp {^[0-9]+$} $flash_instance]} {
         error "UVHS_FLASH_INSTANCE must be a non-negative integer, got '$flash_instance'"
     }
@@ -136,12 +139,12 @@ proc uvhs_find_gbus_endpoint {} {
     return [lindex $endpoints 0]
 }
 
-proc uvhs_write_flash_gbus {input_file base capacity} {
+proc uvhs_write_flash_gbus {input_file base capacity {flash_instance_override ""}} {
     if {![file isfile $input_file]} {
         error "flash image not found: $input_file"
     }
 
-    lassign [uvhs_find_gbus_endpoint] board fpga instance
+    lassign [uvhs_find_gbus_endpoint $flash_instance_override] board fpga instance
     # The generated generalBus DCP has one internal AXI port and one channel.
     # The port shown by query -ipinfo is its system-bus slot, not this port ID.
     set port 0
@@ -262,6 +265,24 @@ proc uvhs_write_ddr_pairs {input_file rtl_path data_width} {
     puts "INFO: DDR backdoor write completed: $input_file"
 }
 
+proc uvhs_read_ddr_words {rtl_path start_word end_word output_file} {
+    set start_word [uvhs_parse_integer "read_ddr start_word" $start_word]
+    set end_word [uvhs_parse_integer "read_ddr end_word" $end_word]
+    if {$start_word < 0 || $end_word < $start_word} {
+        error "invalid read_ddr range: $start_word..$end_word"
+    }
+    file mkdir [file dirname $output_file]
+    file delete -force $output_file
+    puts [format "INFO: DDR backdoor read words %lld..%lld -> %s" \
+        $start_word $end_word $output_file]
+    readmem -rtl $rtl_path -start $start_word -end $end_word \
+        -file $output_file -hex
+    if {![file exists $output_file] || [file size $output_file] == 0} {
+        error "DDR backdoor read produced empty file: $output_file"
+    }
+    puts "INFO: DDR backdoor read completed: $output_file"
+}
+
 proc uvhs_fixed_gbus_host_clk_hz {{db_path ""}} {
     if {$db_path eq "" && [info exists ::uvhs_db_path]} {
         set db_path $::uvhs_db_path
@@ -379,7 +400,10 @@ proc uvhs_capture_parent_clock {capture_clock global_clocks {db_path ""}} {
             clk6_p - cqetmclk - cqetmclk_buf - dev_clk_i - uart_sclk {
                 set parent clk6_p
             }
-            GBUS_HOST_CLK - u_gbus_clk_wiz - clk_out1_gbus_clk_wiz {
+            clk7_p - GBUS_HOST_CLK - u_gbus_clk_wiz - clk_out1_gbus_clk_wiz {
+                if {$token eq "clk7_p" && "clk7_p" in $global_clocks} {
+                    return "clk7_p"
+                }
                 return "gbus_host_clk"
             }
             gbus_host_clk {
@@ -863,10 +887,16 @@ proc uvhs_execute_command {args} {
             uvhs_hold_cpu_for_memory
             uvhs_write_ddr_pairs {*}[lrange $args 1 3]
         }
+        read_ddr {
+            if {[llength $args] != 5} { error "read_ddr expects 4 arguments" }
+            uvhs_read_ddr_words {*}[lrange $args 1 4]
+        }
         write_flash {
-            if {[llength $args] != 4} { error "write_flash expects 3 arguments" }
+            if {[llength $args] != 4 && [llength $args] != 5} {
+                error "write_flash expects 3 or 4 arguments"
+            }
             uvhs_hold_cpu_for_memory
-            uvhs_write_flash_gbus {*}[lrange $args 1 3]
+            uvhs_write_flash_gbus {*}[lrange $args 1 end]
             uvhs_release_cpu_after_memory
         }
         ila_arm {
@@ -948,39 +978,120 @@ proc uvhs_serve_runtime_commands {} {
     uvhs_clear_runtime_ready
 }
 
+proc uvhs_v1_check_targets_free {target_to} {
+    set fpgas_output [query -fpgas -all -tclobj]
+    set requested {}
+    foreach tok [split $target_to ", "] {
+        set tok [string toupper [string trim $tok]]
+        if {$tok ne ""} {
+            lappend requested $tok
+        }
+    }
+    if {![llength $requested]} {
+        return
+    }
+    foreach target $requested {
+        set matched 0
+        foreach line [split $fpgas_output "\n"] {
+            set fields [regexp -all -inline {\S+} $line]
+            if {[llength $fields] >= 7 && [string toupper [lindex $fields 2]] eq $target} {
+                set matched 1
+                if {![regexp -nocase {\slink\s+down\s+false(?:\s|$)} $line]} {
+                    error "Refusing to load_db: target FPGA $target appears occupied: $line"
+                }
+                break
+            }
+        }
+        if {!$matched} {
+            error "Target FPGA $target not found in query -fpgas -all"
+        }
+    }
+    puts "INFO: verified V1 target FPGA(s) are free: $requested"
+}
+
+proc uvhs_initialize_v1_board {db_path runtime_to} {
+    if {$runtime_to ne ""} {
+        uvhs_v1_check_targets_free $runtime_to
+        set_option runtime.database.remapping_enable true
+        load_db -db $db_path -to $runtime_to
+        # Redirect flash endpoint lookup to the remapped single FPGA unless overridden.
+        set to_tokens [regexp -all -inline {[^,\s]+} $runtime_to]
+        if {[llength $to_tokens] == 1 &&
+            (![info exists ::env(UVHS_FLASH_FPGA)] || $::env(UVHS_FLASH_FPGA) eq "") &&
+            [regexp -nocase {\.(f[0-9]+)$} [lindex $to_tokens 0] -> mapped_fpga]} {
+            set ::env(UVHS_FLASH_FPGA) [string tolower $mapped_fpga]
+        }
+    } else {
+        load_db -db $db_path
+    }
+
+    query -connector
+    config -connector
+
+    # On a shared V1 box, only program global clocks bound to this design
+    # (via binding.global.clock.list) and never call config -clock -default.
+    if {[uvhs_clock_exists clk6_p]} {
+        config -clock -name clk6_p -frequency 50000000
+    }
+    if {[uvhs_clock_exists clk7_p]} {
+        set gbus_hz [uvhs_fixed_gbus_host_clk_hz $db_path]
+        if {$gbus_hz <= 0} { set gbus_hz 100000000 }
+        config -clock -name clk7_p -frequency $gbus_hz
+    }
+    set signoff_cpu_frequency 0
+    if {[info exists ::env(UVHS_CPU_FREQ_HZ)] && $::env(UVHS_CPU_FREQ_HZ) ne ""} {
+        set signoff_cpu_frequency [uvhs_parse_integer "UVHS_CPU_FREQ_HZ" $::env(UVHS_CPU_FREQ_HZ)]
+    } elseif {[catch {uvhs_query_default_clock_frequency clk5_p} signoff_cpu_frequency]} {
+        puts "WARN: default clk5_p frequency unavailable ($signoff_cpu_frequency); fallback to 25 MHz"
+        set signoff_cpu_frequency 25000000
+    }
+    config -clock -name clk5_p -frequency $signoff_cpu_frequency
+    uvhs_configure_tmclk_from_cpu $signoff_cpu_frequency
+    config -clock -commit
+    query -clock
+}
+
 proc uvhs_initialize_runtime {} {
     query -user
     query -fpgas -all
     query -version
+
+    set platform [string toupper [expr {[info exists ::env(UVHS_PLATFORM)] && $::env(UVHS_PLATFORM) ne "" ? $::env(UVHS_PLATFORM) : "U2.2"}]]
+    set runtime_to [expr {[info exists ::env(UVHS_RUNTIME_TO)] ? [string trim $::env(UVHS_RUNTIME_TO)] : ""}]
 
     if {[info exists ::env(UVHS_DB_PATH)] && $::env(UVHS_DB_PATH) ne ""} {
         set db_path $::env(UVHS_DB_PATH)
     } else {
         set db_path [file normalize [file join [pwd] .. hw.dat]]
     }
-    puts "INFO: loading runtime database $db_path"
+    puts "INFO: loading runtime database $db_path (platform=$platform to=$runtime_to)"
     set ::uvhs_db_path $db_path
-    load_db -db $db_path
 
-    config -connector
-    query -connector -type fmc
-    query -voltage
-
-    # A release database can lack sign-off defaults. In that case the replay
-    # clock values already stored in the database remain active.
-    if {[catch {query -clock -default} clock_error]} {
-        puts "WARN: retaining database replay clocks: $clock_error"
+    if {$platform eq "V1"} {
+        uvhs_initialize_v1_board $db_path $runtime_to
     } else {
-        config -clock -default
+        load_db -db $db_path
+
+        config -connector
+        query -connector -type fmc
+        query -voltage
+
+        # A release database can lack sign-off defaults. In that case the replay
+        # clock values already stored in the database remain active.
+        if {[catch {query -clock -default} clock_error]} {
+            puts "WARN: retaining database replay clocks: $clock_error"
+        } else {
+            config -clock -default
+        }
+        # Keep clk5_p at the system sign-off frequency committed in this runtime DB.
+        # It varies with the partition and PnR result, so it must not be hard-coded.
+        config -clock -name clk6_p -frequency 50000000
+        set signoff_cpu_frequency [uvhs_query_default_clock_frequency clk5_p]
+        config -clock -name clk5_p -frequency $signoff_cpu_frequency
+        uvhs_configure_tmclk_from_cpu $signoff_cpu_frequency
+        config -clock -commit
+        query -clock
     }
-    # Keep clk5_p at the system sign-off frequency committed in this runtime DB.
-    # It varies with the partition and PnR result, so it must not be hard-coded.
-    config -clock -name clk6_p -frequency 50000000
-    set signoff_cpu_frequency [uvhs_query_default_clock_frequency clk5_p]
-    config -clock -name clk5_p -frequency $signoff_cpu_frequency
-    uvhs_configure_tmclk_from_cpu $signoff_cpu_frequency
-    config -clock -commit
-    query -clock
 
     uvhs_hold_soc_for_download
     download

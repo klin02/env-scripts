@@ -60,7 +60,37 @@ make uvhs CPU=<design> CORE_DIR=/path/to/release/build \
 # Optional GBus host interface
 make uvhs CPU=<design> CORE_DIR=/path/to/release/build \
   DIFFTEST_HOSTIF=GBUS RTL_INCLUDE=/path/to/extra.f SUFFIX=<tag>
+
+# VP1902 (UVHS-2 / V1) GBus or standalone NO_DIFF build
+make uvhs UVHS_PLATFORM=V1 CPU=<design> CORE_DIR=/path/to/release/build \
+  DIFFTEST_HOSTIF=GBUS SUFFIX=<tag>
+make uvhs UVHS_PLATFORM=V1 CPU=<design> CORE_DIR=/path/to/release/build \
+  NO_DIFF=1 SUFFIX=<tag>
 ```
+
+### VP1902 (`UVHS_PLATFORM=V1`) platform option
+
+`UVHS_PLATFORM` defaults to `U2.2` (VU19P) and leaves the existing flow
+unchanged. Setting `UVHS_PLATFORM=V1` selects UVHS-2 (`uvhs2_shell` + Versal
+VP1902):
+
+- **Host / standalone modes**: V1 supports `DIFFTEST_HOSTIF=GBUS` and
+  standalone `NO_DIFF=1` (`DIFFTEST_HOSTIF=XDMA` with `NO_DIFF=0` is rejected
+  at preflight). `NO_DIFF=1` disables default UHD probe selection automatically.
+- **Versal IPs & DDR**: `export_vivado_ip.tcl` and `prepare_ip.sh` build
+  Versal-compatible `blk_mem_gen_0` (`blk_mem_gen_0_v1.sv`), `AXI_bridge`
+  (`AXI_bridge_v1.tcl` using SmartConnect + `emb_mem_gen`), V1 `uvw_general_bus`,
+  V1 handshake `generalBD` (`xpm_memory_tdpram`), and on-board `axi2ddr_noc`
+  from `$UV_ROOT/platform/V1/Prototype/ips` (no external `UVHS_TEMPLATE_DIR` or
+  `UVHS_UVW_AXI4_TO_DDR4_SRC` required).
+- **Clock & shared-box isolation**: `UVHS_KEEP_FPGAS` defaults to `b0.f3` on V1
+  and `UVHS_V1_GLOBAL_CLOCKS` defaults to `14 15 16 17` (`binding.global.clock.list`).
+  GBus drives `gbus_host_clk` directly from a dedicated 100 MHz `clk7_p` without
+  `gbus_clk_wiz`. At runtime, `uvhs_write_bitstream` launches `uvhs2_shell -t runtime -device V1`,
+  checks that `UVHS_RUNTIME_TO` target FPGA(s) are free (`link down false`),
+  loads with `runtime.database.remapping_enable` when `UVHS_RUNTIME_TO` is set,
+  and configures only this design's global clocks (supporting optional
+  `UVHS_CPU_FREQ_HZ`).
 
 `RTL_INCLUDE` is optional. `uvhs` is the stable build entry point: it runs the
 frontend and backend in order, generates the per-FPGA bitstreams, and commits
@@ -69,11 +99,10 @@ the runtime database.
 `uvhs_project` performs these steps:
 
 1. Copies the vendor board template into an isolated work directory.
-2. Prepares repository-owned Vivado IP. `data_bridge` is instantiated in every
-   DiffTest build and is always exported; only `xdma_ep` is XDMA-specific. GBus
-   instead generates the 256-bit GeneralBus and GeneralBD checkpoints from the
-   local UVHS installation, while XDMA keeps the existing 64-bit GeneralBus used
-   by the UVHS flash path.
+2. Prepares repository-owned Vivado IP (`blk_mem_gen_0`, `AXI_bridge`, and
+   `xdma_ep` for XDMA builds). GBus instead generates the 256-bit GeneralBus
+   and GeneralBD checkpoints from the local UVHS installation, while XDMA keeps
+   the existing 64-bit GeneralBus used by the UVHS flash path.
 3. Imports the selected DDR DCP and validates its AXI width.
 4. Builds the complete RTL file list and checks the expected top module.
 
@@ -149,7 +178,8 @@ make uvhs_write_bitstream CPU=<design> SUFFIX=<tag>
 make uvhs_runtime_status CPU=<design> SUFFIX=<tag>
 make uvhs_halt_soc CPU=<design> SUFFIX=<tag>
 make uvhs_write_ddr CPU=<design> SUFFIX=<tag> WORKLOAD=/path/to/image.txt
-make uvhs_write_flash CPU=<design> SUFFIX=<tag> WORKLOAD=/path/to/image.bin
+make uvhs_read_ddr CPU=<design> SUFFIX=<tag> READ_START=0 READ_END=15 READ_OUT=/path/to/out.hex
+make uvhs_write_flash CPU=<design> SUFFIX=<tag> WORKLOAD=/path/to/image.bin [UVHS_FLASH_INSTANCE=1]
 make uvhs_reset_cpu CPU=<design> SUFFIX=<tag>
 make uvhs_ila_arm CPU=<design> SUFFIX=<tag> TRIGGER=/path/to/trigger.ini
 make uvhs_ila_upload CPU=<design> SUFFIX=<tag>
@@ -190,12 +220,16 @@ installed XDMA udev rule avoids a separate `sudo chmod`.
 
 `uvhs_write_ddr` converts the Vivado address/data-pair format to the DDR DCP
 word width and calls `writemem -rtl`. It leaves the CPU halted until
-`uvhs_reset_cpu` is issued.
+`uvhs_reset_cpu` is issued. `uvhs_read_ddr` reads back words `[READ_START, READ_END]`
+from the same DDR instance via `readmem -rtl`.
 
 `uvhs_write_flash` locates the compiled generalBus endpoint with
 `query -ipinfo -tclobj`, then writes through its AXI port (64-bit on XDMA;
 256-bit with 32-byte aligned transfers on GBus) and the existing 32-bit AXI
-flash bridge. The generalBus view starts at offset zero;
+flash bridge. When multiple generalBus instances share one FPGA (such as a
+single-FPGA V1 GBus build), pass `UVHS_FLASH_INSTANCE=<idx>` on the
+`uvhs_write_flash` command to select the flash endpoint. The generalBus view
+starts at offset zero;
 the CPU and normal JTAG address map are unchanged. A complete readback match
 is required before the command succeeds. The command holds the CPU while the
 boot image changes and releases it after the verified write; callers do not
@@ -240,7 +274,7 @@ participate in a trigger condition.
 
 ```tcl
 set uvhs_ila_clock_path [string trim {
-    fpga_top_debug.core_def.sys_clk_i
+    fpga_top_debug.core_def.ref_clk_i
 }]
 set uvhs_ila_probe_paths {
     fpga_top_debug.core_def.cpu_rstn_io
@@ -438,11 +472,16 @@ before the UVHS timing worker reads it.
 | `../tools/update_core_flist.sh` | Shared Vivado/UVHS RTL file-list entry point. GBus adds `uvhs/common`. |
 | `common/` | Owned GBus RTL: Gray-pointer async FIFO, AXI-Lite CDC, GeneralBD bridge, guarded AXI-to-AXIS H2C converter, dual-slot URAM C2H engine, Z16 zero-mask compressor, and host wrapper. |
 | `../tools/rtl_filelist_lib.sh` | Nested file-list parsing and path resolution. |
-| `../src/tcl/common/{blk_mem_gen_0,AXI_bridge,data_bridge,xdma_ep}.tcl` | Shared Vivado IP/BD generators used by UVHS IP export and Vivado project creation. `data_bridge` is exported for both host modes; only `xdma_ep` is XDMA-specific. |
+| `../src/tcl/common/{blk_mem_gen_0,AXI_bridge,xdma_ep}.tcl` | Shared Vivado IP/BD generators used by UVHS IP export and Vivado project creation. `xdma_ep` is XDMA-specific. |
 | `compilation/flow_common.tcl` | Shared UVHS path, environment, and source helpers. |
 | `compilation/frontend_run.tcl` | RTL/IP import, elaboration, and uvsyn frontend. |
 | `compilation/backend_run.tcl` | Fill-rate setup, partition, routing, PnR, and database commit. |
-| `compilation/assemble.tcl` | Assembles the FPGA set from the vendor board description. |
+| `compilation/assemble.tcl` | Assembles the U2.2 FPGA set from the vendor board description. |
+| `compilation/assemble_v1.tcl` | Assembles the V1 (VP1902) FPGA set from `UVHS_KEEP_FPGAS` and connects `b0.f2 <-> b0.f3` APCP cables when both are kept. |
+| `compilation/AXI_bridge_v1.tcl` | Versal SmartConnect + `emb_mem_gen` Block Design replacement for `AXI_bridge`. |
+| `compilation/blk_mem_gen_0_v1.sv` | Versal 32 KB AXI4 BRAM replacement for `blk_mem_gen_0`. |
+| `compilation/make_compat.sh` | Wraps generated `hw.dat` worker makefiles so `/bin/sh -> dash` hosts invoke Bash for UVHS P5 scripts. |
+| `compilation/patched_vivado_compat.sh` | Single-token Bash launcher for `$UV_ROOT/bin/patched_vivado`. |
 | `compilation/partition.tcl` | Places memory/configuration on B0/F0 and the core/DiffTest/XDMA path on B0/F2. |
 | `compilation/assign_pin.tcl` | Physical UART daughter-card, clock, PCIe, JTAG, SD, and control pins. |
 | `compilation/timing.tcl` | External clock and asynchronous-group constraints. |

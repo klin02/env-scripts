@@ -4,6 +4,9 @@ UVHS_RUNTIME_DIR := $(UVHS_ROOT_DIR)/uvhs/runtime
 
 UVHS_PLATFORM ?= U2.2
 UVHS_V1_GLOBAL_CLOCKS ?= 14 15 16 17
+UVHS_EMPTY :=
+UVHS_SPACE := $(UVHS_EMPTY) $(UVHS_EMPTY)
+UVHS_COMMA := ,
 UVHS_TEMPLATE_DIR ?=
 UVHS_UVW_AXI4_TO_DDR4_SRC ?=
 DDR_ECC ?= 1
@@ -18,7 +21,10 @@ UVHS_FILELIST := $(UVHS_WORK_DIR)/rtl/filelist.f
 UVHS_EXPORT_IP_FORCE ?= 0
 UVHS_EXPORT_IP_JOBS := $(if $(strip $(VIVADO_JOBS)),$(VIVADO_JOBS),8)
 UVHS_KEEP_FPGAS ?= $(if $(filter V1,$(UVHS_PLATFORM)),b0.f3,b0.f0 b0.f1 b0.f2)
+UVHS_RUNTIME_TO ?= $(if $(filter V1,$(UVHS_PLATFORM)),$(subst $(UVHS_SPACE),$(UVHS_COMMA),$(strip $(UVHS_KEEP_FPGAS))),)
+UVHS_CPU_FREQ_HZ ?=
 UVHS_SHELL_BIN := $(if $(filter V1,$(UVHS_PLATFORM)),uvhs2_shell,uv_shell)
+UVHS_RT_SHELL_ARGS := $(if $(filter V1,$(UVHS_PLATFORM)),-t runtime -device V1 -work,-rt_shell -workdir)
 UVHS_LUT_FILL_RATE ?= $(if $(filter kmh,$(CPU)),70,)
 UVHS_LUT6_FILL_RATE ?= $(if $(filter kmh,$(CPU)),35,)
 
@@ -53,6 +59,8 @@ UVHS_TOOL_ENV = \
 	PATH="$$UV_ROOT/bin:$$UV_ROOT/lib/venv3.8/bin:$$UV_ROOT/lib/gcc10.3/bin:$$PATH:/sbin:/usr/sbin" \
 	MAKEFLAGS="$${MAKEFLAGS:+$$MAKEFLAGS }SHELL=/bin/bash" \
 	UVHS_PLATFORM="$(UVHS_PLATFORM)" \
+	UVHS_RUNTIME_TO="$(UVHS_RUNTIME_TO)" \
+	UVHS_CPU_FREQ_HZ="$(UVHS_CPU_FREQ_HZ)" \
 	UVHS_RUNTIME_LIB_DIR="$(UVHS_RUNTIME_LIB_DIR)" \
 	UVHS_COMPAT_BIN="$(UVHS_COMPAT_BIN)" \
 	UVHS_TMCLK_CPU_RATIO="$(UVHS_TMCLK_CPU_RATIO)" \
@@ -75,7 +83,7 @@ UVHS_FLOW_ENV = \
 
 .PHONY: uvhs uvhs_project uvhs_preflight uvhs_prepare \
 	uvhs_frontend uvhs_backend uvhs_clean uvhs_write_bitstream \
-	uvhs_halt_soc uvhs_reset_cpu uvhs_write_ddr uvhs_write_flash \
+	uvhs_halt_soc uvhs_reset_cpu uvhs_write_ddr uvhs_read_ddr uvhs_write_flash \
 	uvhs_ila_arm uvhs_ila_upload uvhs_vcd uvhs_ila_clear \
 	uvhs_runtime_status uvhs_runtime_stop uvhs_bitstream \
 	uvhs_stage_bitstream uvhs_host_env
@@ -179,6 +187,7 @@ uvhs_backend:
 
 # The process that downloads the database must retain its runtime ownership.
 uvhs_write_bitstream:
+	@case "$(UVHS_PLATFORM)" in U2.2|V1) ;; *) echo "ERROR: UVHS_PLATFORM must be U2.2 or V1" >&2; exit 1 ;; esac
 	test -d "$(UVHS_RUNTIME_DB)"
 	test -f "$(UVHS_RUNTIME_DIR)/runtime_server.tcl"
 	test -x "$(UVHS_RUNTIME_DIR)/runtime_session.sh"
@@ -191,8 +200,8 @@ uvhs_write_bitstream:
 		"$(UVHS_RUNTIME_PID_FILE)" "$(UVHS_RUNTIME_READY_FILE)" \
 		"$(UVHS_RUNTIME_LOG)" "$(UVHS_RUNTIME_COMMAND_FILE)" \
 		"$(UVHS_RUNTIME_TIMEOUT)" \
-		bash "$$UV_ROOT/bin/uv_shell" -rt_shell \
-		-workdir "$(UVHS_RUNTIME_WORK_DIR)" \
+		bash "$$UV_ROOT/bin/$(UVHS_SHELL_BIN)" $(UVHS_RT_SHELL_ARGS) \
+		"$(UVHS_RUNTIME_WORK_DIR)" \
 		-script "$(UVHS_RUNTIME_DIR)/runtime_server.tcl"
 
 uvhs_runtime_status:
@@ -217,9 +226,15 @@ uvhs_write_ddr:
 	test -f "$(WORKLOAD)"
 	$(call uvhs_runtime_command,write_ddr "$(abspath $(WORKLOAD))" "$(UVHS_DDR_RTL_INST)" "$(UVHS_DDR_AXI_WIDTH)")
 
+READ_START ?= 0
+READ_END ?= 15
+READ_OUT ?= $(UVHS_RUNTIME_WORK_DIR)/ddr_read.hex
+uvhs_read_ddr:
+	$(call uvhs_runtime_command,read_ddr "$(UVHS_DDR_RTL_INST)" "$(READ_START)" "$(READ_END)" "$(abspath $(READ_OUT))")
+
 uvhs_write_flash:
 	test -f "$(WORKLOAD)"
-	$(call uvhs_runtime_command,write_flash "$(abspath $(WORKLOAD))" 0x0 0x8000)
+	$(call uvhs_runtime_command,write_flash "$(abspath $(WORKLOAD))" 0x0 0x8000 "$(UVHS_FLASH_INSTANCE)")
 
 uvhs_stage_bitstream:
 	@test -n "$(FPGA_BIT_ARTIFACT_DIR)" && test "$(FPGA_BIT_ARTIFACT_DIR)" != "/" || { \
@@ -267,11 +282,15 @@ uvhs_host_env:
 	fi
 
 uvhs_vcd:
-	test -x "$$UV_ROOT/uvd/uvs/bin/usdb2vcd"
 	test -s "$(UVHS_ILA_USDB)"
 	rm -f "$(UVHS_ILA_VCD)"
-	$(UVHS_TOOL_ENV) "$$UV_ROOT/uvd/uvs/bin/usdb2vcd" \
-		-i "$(UVHS_ILA_USDB)" -o "$(UVHS_ILA_VCD)"
+	@bash -c 'set -euo pipefail; \
+		usdb2vcd=""; \
+		for cand in "$$UV_ROOT/uvd/bin/usdb2vcd" "$$UV_ROOT/uvd/uvs/bin/usdb2vcd"; do \
+			if [[ -x "$$cand" ]]; then usdb2vcd="$$cand"; break; fi; \
+		done; \
+		[[ -n "$$usdb2vcd" ]] || { echo "ERROR: usdb2vcd not found under $$UV_ROOT/uvd" >&2; exit 1; }; \
+		$(UVHS_TOOL_ENV) "$$usdb2vcd" -i "$(UVHS_ILA_USDB)" -o "$(UVHS_ILA_VCD)"'
 	test -s "$(UVHS_ILA_VCD)"
 	@echo "UVHS_ILA_VCD=$(UVHS_ILA_VCD)"
 
