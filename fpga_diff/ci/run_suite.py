@@ -507,6 +507,7 @@ fi
             "-e", ssh_str,
             str(env_dir / "Makefile"),
             str(env_dir / "uvhs"),
+            str(env_dir / "vivado"),
             str(env_dir / "tools"),
             f"{self.remote_host}:{remote_dir}/",
         ]
@@ -875,6 +876,10 @@ exit $rc
             for rem in cases:
                 if rem.name not in seen:
                     self.results.append(CaseResult(rem.name, rem.group, rem.mode, "PREEMPTED", note=f"preempted by {exc.sig_name}"))
+        except Exception as exc:
+            self.meta["overall_status"] = "ERROR"
+            self.meta["blocked_reason"] = str(exc)
+            raise
         finally:
             # Disable preemption handler during cleanup so teardown finishes cleanly.
             signal.signal(signal.SIGINT, signal.SIG_IGN)
@@ -914,6 +919,8 @@ exit $rc
                     self.ssh(save_cmd, timeout=60, check=False)
                 except Exception:
                     pass
+            if self.meta.get("overall_status") == "ERROR":
+                write_outputs(self.out_dir, self.meta, self.results, self.args.summary_file)
 
         fail_cnt = sum(1 for r in self.results if r.status == "FAIL")
         preempt_cnt = sum(1 for r in self.results if r.status == "PREEMPTED")
