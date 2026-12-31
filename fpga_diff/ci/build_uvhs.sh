@@ -236,7 +236,7 @@ if [[ "$DESIGN" == "nutshell" ]]; then
   [[ -d "$RELEASE_HOME/build/rtl" ]] || { echo "ERROR: unpacked release RTL missing: $RELEASE_HOME/build/rtl" >&2; exit 1; }
 
   echo "--- [3/5] Build fpga-host (GBus/XDMA relay-capable) ---"
-  NOOP_HOME="$RELEASE_HOME" make -C "$RELEASE_HOME/difftest" fpga-host \
+  NOOP_HOME="$RELEASE_HOME" DESIGN_DIR="$RELEASE_HOME" make -C "$RELEASE_HOME/difftest" fpga-host \
     RELEASE=1 FPGA=1 DIFFTEST_PERFCNT=1 USE_XDMA_H2C=1 \
     USE_THREAD_MEMPOOL=1 DIFFTEST_FAST_REF=1 DIFFTEST_FORK_REF=1 \
     2>&1 | tee "$LOG_DIR/03-fpga-host.log"
