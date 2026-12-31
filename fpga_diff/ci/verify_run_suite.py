@@ -16,11 +16,14 @@ class TestRunSuite(unittest.TestCase):
     def test_validate_board_slot_guards(self):
         self.assertEqual(run_suite.validate_board_slot("b0.f3"), ("b0.f3", 0, 3))
         self.assertEqual(run_suite.validate_board_slot("B0.F3"), ("b0.f3", 0, 3))
-        for bad in ("b0.f0", "b0.f1", "b1.f0", "b1.f1", "b0.f2"):
+        self.assertEqual(run_suite.validate_board_slot("b0.f2"), ("b0.f2", 0, 2))
+        self.assertEqual(run_suite.validate_board_slot("B0.F2"), ("b0.f2", 0, 2))
+        for bad in ("b0.f0", "b0.f1", "b1.f0", "b1.f1", "b1.f2"):
             with self.assertRaises(ValueError):
                 run_suite.validate_board_slot(bad)
-        with self.assertRaises(ValueError):
-            run_suite.validate_board_slot("b0.f0", allow_other=True)
+        for forbidden in ("b0.f0", "b0.f1", "b1.f0", "b1.f1"):
+            with self.assertRaises(ValueError):
+                run_suite.validate_board_slot(forbidden, allow_other=True)
 
     def test_reclaim_protocol(self):
         q = """
@@ -43,14 +46,51 @@ uvhs-ethusb  B0.F3  B0.F3  on  link down       false  0000
             )[0],
             "blocked",
         )
-        # Matching CI lock -> reclaim
+        # Matching CI lock (same owner/design/repo) -> reclaim
         self.assertEqual(
             run_suite.can_reclaim_slot(
-                busy_info, {"owner": "uvhs-ci", "board_slot": "b0.f3", "run_id": "r1", "runtime_work": "/rd_scratch/uvhs-ci/runtime/r1"},
-                "b0.f3", "/rd_scratch/uvhs-ci",
+                busy_info,
+                {
+                    "owner": "uvhs-ci",
+                    "repo": "klin02/riscv-boom",
+                    "design": "boom",
+                    "board_slot": "b0.f3",
+                    "run_id": "r1",
+                    "runtime_work": "/rd_scratch/uvhs-ci/runtime/r1",
+                },
+                "b0.f3",
+                "/rd_scratch/uvhs-ci",
+                design="boom",
+                repo="klin02/riscv-boom",
             )[0],
             "reclaim",
         )
+        # Cross-design or cross-repo CI lock -> BLOCKED (never steal another design/repo!)
+        for bad_lock in (
+            {
+                "owner": "uvhs-ci",
+                "repo": "klin02/NutShell",
+                "design": "nutshell",
+                "board_slot": "b0.f3",
+                "run_id": "r1",
+                "runtime_work": "/rd_scratch/uvhs-ci/runtime/r1",
+            },
+            {
+                "owner": "uvhs-ci",
+                "repo": "klin02/NutShell",
+                "design": "boom",
+                "board_slot": "b0.f3",
+                "run_id": "r1",
+                "runtime_work": "/rd_scratch/uvhs-ci/runtime/r1",
+            },
+        ):
+            self.assertEqual(
+                run_suite.can_reclaim_slot(
+                    busy_info, bad_lock, "b0.f3", "/rd_scratch/uvhs-ci",
+                    design="boom", repo="klin02/riscv-boom",
+                )[0],
+                "blocked",
+            )
 
     def test_sampling_reproducible(self):
         suite = {

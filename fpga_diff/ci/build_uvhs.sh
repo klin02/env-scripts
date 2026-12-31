@@ -6,19 +6,33 @@ usage() {
 Usage: build_uvhs.sh [--check-only]
 
 Environment variables:
-  DESIGN                nutshell | xiangshan (default: nutshell)
-  CPU                   nutshell | kmh (default: derived from DESIGN)
+  DESIGN                nutshell | boom | xiangshan (default: nutshell)
+  CPU                   nutshell | boom | kmh (default: derived from DESIGN)
   DESIGN_DIR            Path to checked-out design repo (required)
   ENV_SCRIPTS_DIR       Path to env-scripts repo (default: inferred from script path)
-  BOARD_SLOT            UVHS target slot (default: b0.f3; b0.f0/b0.f1 hard-refused)
+  BOARD_SLOT            UVHS target slot (default: b0.f3; b0.f2/b0.f3 permitted; b0.f0/b0.f1/b1.f0/b1.f1 hard-refused)
   UVHS_V1_GLOBAL_CLOCKS Space-separated global clocks (default: "14 15 16 17")
   FORCE_BUILD           0 | 1 (default: 0)
   WORK_ROOT             Local NVMe build root (default: /var/tmp/uvhs-ci-work)
   ARTIFACT_REMOTE       Remote SSH host:root (default: hejian-1902:/rd_scratch/uvhs-ci)
   NFS_BUNDLE_ROOT       Shared NFS compact bundle root (default: /nfs/home/youkunlin/uvhs-ci/bundles)
   VIVADO_JOBS           Vivado parallel jobs (default: 8)
+  HEAVY_BUILD_LOCK      Host-wide flock file guarding Vivado PnR (default: /var/tmp/uvhs-ci-heavy-build.lock)
   NUTSHELL_CORE         inorder | ooo | embedded (default: inorder)
   NUTSHELL_MILL_ARGS    Extra mill args (default: "--difftest-config ESBIFDU")
+  BOOM_CONFIG           BOOM Scala config (default: MediumBoomFpgaConfig)
+  BOOM_MEM_SIZE         BOOM DRAM size for Generator (default: 0x80000000)
+  BOOM_DIFFTEST_CONFIG  BOOM DiffTest config (default: ESBIFDU)
+  BOOM_MILL_VERSION     BOOM Mill version override (default: 0.12.3)
+  BOOM_JOBS             Parallel jobs for BOOM make (default: 8)
+  UVHS_PNR_MAX_THREADS  Optional PR #221 PnR thread cap (default: unset; boom defaults to 8)
+  UVHS_PNR_BIT_THREADS  Optional PR #221 bitstream/DRC thread cap (default: unset; boom defaults to 8)
+  UVHS_PNR_STRATEGY     Optional PR #221 PnR strategy (default: unset; boom defaults to uv_high_fanout_explore)
+  UVHS_PNR_SKIP_UTIL    Optional PR #221 skip report_utilization -packthru (default: 0; boom defaults to 1)
+  UVHS_PNR_DUMP_PRE_WR_BIT Optional PR #221 dump pnr_pre_wr_bit.dcp (default: 0; boom defaults to 1)
+  UVHS_ENABLE_INCR_ANCHOR  0 | 1 resolve active anchor via anchor_manager.py (default: 0)
+  UVHS_PROMOTE_ANCHOR   0 | 1 promote golden anchor after build (default: 0; boom defaults to 1)
+  ANCHOR_ROOT           Anchor store root (default: /nfs/home/youkunlin/uvhs-ci/anchors)
   NEMU_SO               Optional override path for riscv64-nemu-interpreter-so
   KEEP_SUCCESS          Number of unpinned bundles to retain (default: 5)
   KEEP_FAIL_PIN         Number of .pin failure bundles to retain (default: 3)
@@ -43,8 +57,9 @@ ENV_SCRIPTS_DIR=${ENV_SCRIPTS_DIR:-$(cd -- "$SCRIPT_DIR/../.." && pwd)}
 DESIGN=${DESIGN:-nutshell}
 case "$DESIGN" in
   nutshell) DEFAULT_CPU=nutshell ;;
+  boom) DEFAULT_CPU=boom ;;
   xiangshan) DEFAULT_CPU=kmh ;;
-  *) echo "ERROR: unsupported DESIGN=$DESIGN (expected nutshell or xiangshan)" >&2; exit 2 ;;
+  *) echo "ERROR: unsupported DESIGN=$DESIGN (expected nutshell, boom, or xiangshan)" >&2; exit 2 ;;
 esac
 CPU=${CPU:-$DEFAULT_CPU}
 DESIGN_DIR=${DESIGN_DIR:?DESIGN_DIR is required}
@@ -55,8 +70,33 @@ WORK_ROOT=${WORK_ROOT:-/var/tmp/uvhs-ci-work}
 ARTIFACT_REMOTE=${ARTIFACT_REMOTE:-hejian-1902:/rd_scratch/uvhs-ci}
 NFS_BUNDLE_ROOT=${NFS_BUNDLE_ROOT:-/nfs/home/youkunlin/uvhs-ci/bundles}
 VIVADO_JOBS=${VIVADO_JOBS:-8}
+HEAVY_BUILD_LOCK=${HEAVY_BUILD_LOCK:-/var/tmp/uvhs-ci-heavy-build.lock}
 NUTSHELL_CORE=${NUTSHELL_CORE:-inorder}
 NUTSHELL_MILL_ARGS=${NUTSHELL_MILL_ARGS:-"--difftest-config ESBIFDU"}
+BOOM_CONFIG=${BOOM_CONFIG:-MediumBoomFpgaConfig}
+BOOM_MEM_SIZE=${BOOM_MEM_SIZE:-0x80000000}
+BOOM_DIFFTEST_CONFIG=${BOOM_DIFFTEST_CONFIG:-ESBIFDU}
+BOOM_MILL_VERSION=${BOOM_MILL_VERSION:-0.12.3}
+BOOM_JOBS=${BOOM_JOBS:-8}
+BOOM_DEFAULT_NEMU_SO="/nfs/home/youkunlin/workspace/minjie-playground/ready-to-run/boom100-pr185-linux-coremark-20261025/reference/ordinary/riscv64-nemu-interpreter-so"
+ANCHOR_ROOT=${ANCHOR_ROOT:-/nfs/home/youkunlin/uvhs-ci/anchors}
+if [[ "$DESIGN" == "boom" ]]; then
+  UVHS_PNR_MAX_THREADS=${UVHS_PNR_MAX_THREADS:-8}
+  UVHS_PNR_BIT_THREADS=${UVHS_PNR_BIT_THREADS:-8}
+  UVHS_PNR_STRATEGY=${UVHS_PNR_STRATEGY:-uv_high_fanout_explore}
+  UVHS_PNR_SKIP_UTIL=${UVHS_PNR_SKIP_UTIL:-1}
+  UVHS_PNR_DUMP_PRE_WR_BIT=${UVHS_PNR_DUMP_PRE_WR_BIT:-1}
+  UVHS_ENABLE_INCR_ANCHOR=${UVHS_ENABLE_INCR_ANCHOR:-0}
+  UVHS_PROMOTE_ANCHOR=${UVHS_PROMOTE_ANCHOR:-1}
+else
+  UVHS_PNR_MAX_THREADS=${UVHS_PNR_MAX_THREADS:-}
+  UVHS_PNR_BIT_THREADS=${UVHS_PNR_BIT_THREADS:-}
+  UVHS_PNR_STRATEGY=${UVHS_PNR_STRATEGY:-}
+  UVHS_PNR_SKIP_UTIL=${UVHS_PNR_SKIP_UTIL:-0}
+  UVHS_PNR_DUMP_PRE_WR_BIT=${UVHS_PNR_DUMP_PRE_WR_BIT:-0}
+  UVHS_ENABLE_INCR_ANCHOR=${UVHS_ENABLE_INCR_ANCHOR:-0}
+  UVHS_PROMOTE_ANCHOR=${UVHS_PROMOTE_ANCHOR:-0}
+fi
 KEEP_SUCCESS=${KEEP_SUCCESS:-5}
 KEEP_FAIL_PIN=${KEEP_FAIL_PIN:-3}
 SSH_CONTROL_PATH=${SSH_CONTROL_PATH:-/tmp/ssh-cm-%u-%r@%h:%p}
@@ -67,7 +107,7 @@ case "$BOARD_SLOT" in
     echo "ERROR: refusing forbidden BOARD_SLOT=$BOARD_SLOT (occupied/protected)" >&2
     exit 3
     ;;
-  b0.f3) ;;
+  b0.f2|b0.f3) ;;
   *)
     if [[ "${ALLOW_OTHER_SLOT:-0}" != "1" ]]; then
       echo "ERROR: refusing non-default BOARD_SLOT=$BOARD_SLOT (set ALLOW_OTHER_SLOT=1 to override)" >&2
@@ -280,6 +320,79 @@ PY
   done
   NEMU_SO_STAGE="$STAGE_DIR/riscv64-nemu-interpreter-so"
   cp -f "$NEMU_SO_SRC" "$NEMU_SO_STAGE"
+elif [[ "$DESIGN" == "boom" ]]; then
+  echo "--- [1/5] Generate BOOM Verilog (CONFIG=$BOOM_CONFIG DIFFTEST_CONFIG=$BOOM_DIFFTEST_CONFIG MILL_VERSION=$BOOM_MILL_VERSION) ---"
+  rm -rf "$BUILD_DESIGN_DIR/build/rtl" "$BUILD_DESIGN_DIR/build/generated-src"
+  NOOP_HOME="$BUILD_DESIGN_DIR" make -C "$BUILD_DESIGN_DIR" verilog \
+    CONFIG="$BOOM_CONFIG" \
+    MEM_SIZE="$BOOM_MEM_SIZE" \
+    DIFFTEST_CONFIG="$BOOM_DIFFTEST_CONFIG" \
+    MILL_VERSION="$BOOM_MILL_VERSION" \
+    -j"$BOOM_JOBS" \
+    2>&1 | tee "$LOG_DIR/01-verilog.log"
+
+  echo "--- [2/5] Generate fpga-release ---"
+  RELEASE_SUFFIX="ci-${BUNDLE_ID}"
+  make -C "$BUILD_DESIGN_DIR/difftest" \
+    NOOP_HOME="$BUILD_DESIGN_DIR" \
+    RELEASE_DIR="$STAGE_DIR/releases" \
+    RELEASE_SUFFIX="$RELEASE_SUFFIX" \
+    fpga-release \
+    2>&1 | tee "$LOG_DIR/02-release.log"
+
+  RELEASE_TAR=$(ls -1t "$STAGE_DIR/releases"/*"${RELEASE_SUFFIX}".tar.gz | head -n 1)
+  [[ -f "$RELEASE_TAR" ]] || { echo "ERROR: fpga-release tarball not found" >&2; exit 1; }
+  RELEASE_NAME=$(basename "$RELEASE_TAR" .tar.gz)
+  RELEASE_HOME="$STAGE_DIR/releases/$RELEASE_NAME"
+  mkdir -p "$STAGE_DIR/releases"
+  tar -xzf "$RELEASE_TAR" -C "$STAGE_DIR/releases"
+  rm -rf "$BUILD_DESIGN_DIR/$RELEASE_NAME"
+  [[ -d "$RELEASE_HOME/build/rtl" ]] || { echo "ERROR: unpacked release RTL missing: $RELEASE_HOME/build/rtl" >&2; exit 1; }
+
+  # Verify BOOM SimTop.sv ports match env-scripts/fpga_diff/src/rtl/boom/SimTop_wrapper.sv.
+  python3 - "$RELEASE_HOME/build/rtl/SimTop.sv" "$ENV_SCRIPTS_DIR/fpga_diff/src/rtl/boom/SimTop_wrapper.sv" <<'PY'
+import re, sys
+simtop_path, wrapper_path = sys.argv[1:3]
+sim_text = open(simtop_path, "r", encoding="utf-8").read()
+m = re.search(r"module\s+SimTop\s*\((.*?)\);", sim_text, re.S)
+assert m, f"module SimTop header not found in {simtop_path}"
+st_ports = set()
+for line in m.group(1).splitlines():
+    cleaned = re.sub(r"//.*", "", line).strip().rstrip(",")
+    if cleaned:
+        st_ports.add(cleaned.split()[-1])
+wr = open(wrapper_path, "r", encoding="utf-8").read()
+m2 = re.search(r"SimTop\s+u_SimTop\s*\((.*?)\);", wr, re.S)
+assert m2, f"u_SimTop instance not found in {wrapper_path}"
+wr_ports = set(re.findall(r"\.([A-Za-z0-9_]+)\s*\(", m2.group(1)))
+missing = sorted(wr_ports - st_ports)
+assert not missing, f"BOOM SimTop.sv missing wrapper ports: {missing}"
+print(f"INFO: verified BOOM SimTop.sv ports ({len(st_ports)} ports, 0 missing vs wrapper)")
+PY
+
+  echo "--- [3/5] Build fpga-host (GBus/XDMA relay-capable) ---"
+  NOOP_HOME="$RELEASE_HOME" DESIGN_DIR="$RELEASE_HOME" make -C "$RELEASE_HOME/difftest" fpga-host \
+    RELEASE=1 FPGA=1 DIFFTEST_PERFCNT=1 USE_XDMA_H2C=1 \
+    USE_THREAD_MEMPOOL=1 DIFFTEST_FAST_REF=1 DIFFTEST_FORK_REF=1 \
+    2>&1 | tee "$LOG_DIR/03-fpga-host.log"
+  FPGA_HOST_BIN="$RELEASE_HOME/build/fpga-host"
+  [[ -x "$FPGA_HOST_BIN" ]] || { echo "ERROR: fpga-host binary missing: $FPGA_HOST_BIN" >&2; exit 1; }
+  if ldd "$FPGA_HOST_BIN" | grep -q libuvgbus; then
+    echo "ERROR: fpga-host must NOT link libuvgbus.so" >&2
+    exit 1
+  fi
+
+  echo "--- [4/5] Verify BOOM NEMU REF .so ABI ---"
+  NEMU_SO_SRC=${NEMU_SO:-"$BOOM_DEFAULT_NEMU_SO"}
+  [[ -f "$NEMU_SO_SRC" ]] || { echo "ERROR: NEMU REF .so not found: $NEMU_SO_SRC" >&2; exit 1; }
+  for sym in difftest_init difftest_exec difftest_memcpy difftest_csrcpy difftest_display; do
+    if ! nm -D "$NEMU_SO_SRC" | grep -qE "[[:space:]]T[[:space:]]+${sym}$"; then
+      echo "ERROR: NEMU REF .so missing required symbol: $sym ($NEMU_SO_SRC)" >&2
+      exit 1
+    fi
+  done
+  NEMU_SO_STAGE="$STAGE_DIR/riscv64-nemu-interpreter-so"
+  cp -f "$NEMU_SO_SRC" "$NEMU_SO_STAGE"
 else
   echo "ERROR: DESIGN=$DESIGN build recipe is reserved for Phase 2" >&2
   exit 2
@@ -297,6 +410,43 @@ if [[ -f "$COMPAT_PCRE" ]]; then
   export LD_LIBRARY_PATH="$(dirname "$COMPAT_PCRE")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 fi
 
+# Resolve optional L3 incremental anchor before entering the heavy build lock.
+UVHS_PNR_MAKE_ARGS=()
+[[ -n "${UVHS_PNR_MAX_THREADS:-}" ]] && UVHS_PNR_MAKE_ARGS+=("UVHS_PNR_MAX_THREADS=$UVHS_PNR_MAX_THREADS")
+[[ -n "${UVHS_PNR_BIT_THREADS:-}" ]] && UVHS_PNR_MAKE_ARGS+=("UVHS_PNR_BIT_THREADS=$UVHS_PNR_BIT_THREADS")
+[[ -n "${UVHS_PNR_STRATEGY:-}" ]] && UVHS_PNR_MAKE_ARGS+=("UVHS_PNR_STRATEGY=$UVHS_PNR_STRATEGY")
+[[ "${UVHS_PNR_SKIP_UTIL:-0}" == "1" ]] && UVHS_PNR_MAKE_ARGS+=("UVHS_PNR_SKIP_UTIL=1")
+[[ "${UVHS_PNR_DUMP_PRE_WR_BIT:-0}" == "1" ]] && UVHS_PNR_MAKE_ARGS+=("UVHS_PNR_DUMP_PRE_WR_BIT=1")
+
+ANCHOR_MGR="$ENV_SCRIPTS_DIR/fpga_diff/uvhs/compilation/anchor_manager.py"
+if [[ "${UVHS_ENABLE_INCR_ANCHOR:-0}" == "1" && -f "$ANCHOR_MGR" ]]; then
+  ANCHOR_JSON=$(python3 "$ANCHOR_MGR" resolve \
+    --root "$ANCHOR_ROOT" --design "$DESIGN" --chip "$BOARD_SLOT" --vivado-version 2024.2 2>/dev/null || true)
+  if [[ -n "$ANCHOR_JSON" ]]; then
+    read -r ANCHOR_DCP ANCHOR_SHA < <(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(d["dcp"], d["sha256"])' "$ANCHOR_JSON")
+    if [[ -n "$ANCHOR_DCP" && -f "$ANCHOR_DCP" ]]; then
+      echo "INFO: using incremental anchor $ANCHOR_DCP (sha256=${ANCHOR_SHA:0:12})"
+      UVHS_PNR_MAKE_ARGS+=(
+        "UVHS_PNR_INCR_DCP=$ANCHOR_DCP"
+        "UVHS_PNR_INCR_MODE=${UVHS_PNR_INCR_MODE:-RuntimeOptimized}"
+        "UVHS_PNR_INCR_FPGA=$BOARD_SLOT"
+        "UVHS_PNR_INCR_SHA256=$ANCHOR_SHA"
+      )
+    fi
+  else
+    echo "INFO: no verified golden anchor for $DESIGN/$BOARD_SLOT yet; running cold PnR"
+  fi
+fi
+
+# Host-wide OOM guard across parallel repos (NutShell/XS/BOOM) sharing 125 GiB x3d hosts.
+mkdir -p "$(dirname "$HEAVY_BUILD_LOCK")"
+echo "INFO: acquiring host-wide heavy build lock $HEAVY_BUILD_LOCK (host=$BUILD_HOST)"
+LOCK_WAIT_START=$(date +%s)
+exec 9>"$HEAVY_BUILD_LOCK"
+flock 9
+LOCK_WAIT_SEC=$(( $(date +%s) - LOCK_WAIT_START ))
+echo "INFO: acquired $HEAVY_BUILD_LOCK after ${LOCK_WAIT_SEC}s"
+
 "${TIME_CMD[@]}" make -C "$ENV_SCRIPTS_DIR/fpga_diff" uvhs \
   ENV_SCRIPTS_HOME="$STAGE_DIR/uvhs-out" \
   FPGA_BACKEND=uvhs \
@@ -310,7 +460,14 @@ fi
   VIVADO_JOBS="$VIVADO_JOBS" \
   CORE_DIR="$RELEASE_HOME/build" \
   SUFFIX="$PRJ_SUFFIX" \
+  "${UVHS_PNR_MAKE_ARGS[@]}" \
   2>&1 | tee "$LOG_DIR/05-uvhs.log"
+UVHS_RC=${PIPESTATUS[0]}
+flock -u 9 || true
+exec 9>&-
+if (( UVHS_RC != 0 )); then
+  exit "$UVHS_RC"
+fi
 
 FRONTEND_LOG="$UVHS_WORK_DIR/frontend_run.log"
 BACKEND_LOG="$UVHS_WORK_DIR/backend_run.log"
@@ -328,6 +485,39 @@ if (( FRONTEND_OK != 1 || BACKEND_OK != 1 )); then
   exit 1
 fi
 [[ -d "$HW_DAT" ]] || { echo "ERROR: hw.dat directory missing: $HW_DAT" >&2; exit 1; }
+
+# Optional L3 golden anchor promotion (only when WNS>=0, WHS>=0, DRC==0 and DCP exists).
+if [[ "${UVHS_PROMOTE_ANCHOR:-0}" == "1" && -f "$ANCHOR_MGR" ]]; then
+  CHIP_UPPER=$(printf '%s' "$BOARD_SLOT" | tr '[:lower:]' '[:upper:]')
+  BOARD_SEG=${CHIP_UPPER%%.*}
+  FPGA_SEG=${CHIP_UPPER##*.}
+  DCP_CAND=$(find "$HW_DAT/Compile/PnR/$BOARD_SEG/$FPGA_SEG" -name "pnr_pre_wr_bit.dcp" -type f 2>/dev/null | head -n 1 || true)
+  if [[ -n "$DCP_CAND" && -f "$DCP_CAND" ]]; then
+    read -r ANCHOR_WNS ANCHOR_WHS ANCHOR_DRC < <(python3 - "$BACKEND_LOG" <<'PY'
+import re, sys
+txt = open(sys.argv[1], "r", encoding="utf-8", errors="replace").read()
+wns = re.findall(r"\(WNS:\s*([+-]?[0-9]+(?:\.[0-9]+)?)\)", txt) or re.findall(r"\bWNS[:=\s]+([+-]?[0-9]+(?:\.[0-9]+)?)", txt)
+whs = re.findall(r"\(WHS:\s*([+-]?[0-9]+(?:\.[0-9]+)?)\)", txt) or re.findall(r"\bWHS[:=\s]+([+-]?[0-9]+(?:\.[0-9]+)?)", txt)
+drc = re.findall(r"\bDRC\s+(?:errors?|violations?)[:=\s]+([0-9]+)", txt, re.I)
+print(wns[-1] if wns else "nan", whs[-1] if whs else "nan", drc[-1] if drc else "-1")
+PY
+)
+    echo "INFO: anchor candidate $DCP_CAND (WNS=$ANCHOR_WNS WHS=$ANCHOR_WHS DRC=$ANCHOR_DRC)"
+    python3 "$ANCHOR_MGR" promote \
+      --root "$ANCHOR_ROOT" \
+      --design "$DESIGN" \
+      --chip "$BOARD_SLOT" \
+      --tag "${DESIGN_SHA:0:7}-${ENV_SCRIPTS_SHA:0:7}" \
+      --dcp "$DCP_CAND" \
+      --vivado-version 2024.2 \
+      --git-commit "$DESIGN_SHA" \
+      --wns "$ANCHOR_WNS" \
+      --whs "$ANCHOR_WHS" \
+      --drc-errors "$ANCHOR_DRC" || echo "INFO: anchor promotion skipped (non-golden or metrics unavailable)"
+  else
+    echo "INFO: no pnr_pre_wr_bit.dcp produced; skipping anchor promotion"
+  fi
+fi
 
 FINISHED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 END_EPOCH=$(date +%s)

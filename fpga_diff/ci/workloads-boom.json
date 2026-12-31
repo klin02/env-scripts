@@ -1,0 +1,60 @@
+{
+  "design": "boom",
+  "cpu": "boom",
+  "ram_size": "2GB",
+  "ref_mode": "slow",
+  "sample_count": 1,
+  "smoke": [
+    {
+      "name": "boom-linux-hello-diff",
+      "image": "/nfs/home/youkunlin/workspace/minjie-playground/ready-to-run/boom100-pr185-linux-hello-20261026/boom-fpga-mem2g-linux-hello.bin",
+      "mode": "diff",
+      "ref_mode": "slow",
+      "timeout_sec": 600,
+      "ram_size": "2GB",
+      "pass_regex": "HIT GOOD TRAP",
+      "enabled": true
+    },
+    {
+      "name": "boom-linux-hello-nodiff",
+      "image": "/nfs/home/youkunlin/workspace/minjie-playground/ready-to-run/boom100-pr185-linux-hello-20261026/boom-fpga-mem2g-linux-hello.bin",
+      "mode": "no-diff",
+      "timeout_sec": 300,
+      "ram_size": "2GB",
+      "pass_regex": "HIT GOOD TRAP",
+      "enabled": true
+    }
+  ],
+  "pool": [
+    {
+      "name": "boom-linux-coremark-diff",
+      "image": "/nfs/home/youkunlin/workspace/minjie-playground/ready-to-run/boom100-pr185-linux-coremark-20261025/boom-fpga-mem2g-linux-coremark.bin",
+      "mode": "diff",
+      "ref_mode": "slow",
+      "timeout_sec": 1800,
+      "ram_size": "2GB",
+      "pass_regex": "HIT GOOD TRAP",
+      "enabled": true
+    },
+    {
+      "name": "boom-linux-coremark-nodiff",
+      "image": "/nfs/home/youkunlin/workspace/minjie-playground/ready-to-run/boom100-pr185-linux-coremark-20261025/boom-fpga-mem2g-linux-coremark.bin",
+      "mode": "no-diff",
+      "timeout_sec": 900,
+      "ram_size": "2GB",
+      "pass_regex": "HIT GOOD TRAP",
+      "enabled": true
+    },
+    {
+      "name": "boom-linux-coremark-fork-disabled",
+      "image": "/nfs/home/youkunlin/workspace/minjie-playground/ready-to-run/boom100-pr185-linux-coremark-20261025/boom-fpga-mem2g-linux-coremark.bin",
+      "mode": "diff",
+      "ref_mode": "fork",
+      "timeout_sec": 900,
+      "ram_size": "2GB",
+      "pass_regex": "HIT GOOD TRAP",
+      "enabled": false,
+      "skip_reason": "fast/fork REF not yet validated on full BOOM CoreMark image"
+    }
+  ]
+}

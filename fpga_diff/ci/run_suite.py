@@ -54,6 +54,7 @@ class CaseSpec:
     skip_reason: str = ""
     group: str = "smoke"
     extra_args: List[str] = field(default_factory=list)
+    nemu_so: str = ""
 
 
 @dataclass
@@ -88,8 +89,8 @@ def validate_board_slot(slot: str, allow_other: bool = False) -> Tuple[str, int,
         raise ValueError(f"Invalid board slot '{slot}' (expected b<N>.f<M>)")
     if norm in FORBIDDEN_SLOTS:
         raise ValueError(f"REFUSED forbidden board slot '{norm}' (shared/occupied box guard)")
-    if norm != "b0.f3" and not allow_other:
-        raise ValueError(f"REFUSED non-default board slot '{norm}' (only b0.f3 permitted)")
+    if norm not in {"b0.f2", "b0.f3"} and not allow_other:
+        raise ValueError(f"REFUSED non-default board slot '{norm}' (only b0.f2/b0.f3 permitted)")
     return norm, int(m.group(1)), int(m.group(2))
 
 
@@ -118,7 +119,14 @@ def parse_fpga_status_line(query_output: str, board_slot: str) -> Optional[dict]
     return None
 
 
-def can_reclaim_slot(slot_info: Optional[dict], lock_data: Optional[dict], board_slot: str, remote_root: str) -> Tuple[str, str]:
+def can_reclaim_slot(
+    slot_info: Optional[dict],
+    lock_data: Optional[dict],
+    board_slot: str,
+    remote_root: str,
+    design: Optional[str] = None,
+    repo: Optional[str] = None,
+) -> Tuple[str, str]:
     """Return ('free'|'reclaim'|'blocked', reason)."""
     if slot_info is None:
         return "blocked", f"target FPGA {board_slot.upper()} not found in query -fpgas -all"
@@ -128,6 +136,10 @@ def can_reclaim_slot(slot_info: Optional[dict], lock_data: Optional[dict], board
         return "blocked", f"{board_slot.upper()} occupied with no CI lock file: {slot_info['raw']}"
     if lock_data.get("owner") != "uvhs-ci":
         return "blocked", f"{board_slot.upper()} lock owner is not uvhs-ci ({lock_data.get('owner')})"
+    if design and str(lock_data.get("design", "")) != str(design):
+        return "blocked", f"lock design mismatch ({lock_data.get('design')} != {design})"
+    if repo and str(lock_data.get("repo", "")) != str(repo):
+        return "blocked", f"lock repo mismatch ({lock_data.get('repo')} != {repo})"
     if str(lock_data.get("board_slot", "")).lower() != board_slot.lower():
         return "blocked", f"lock board_slot mismatch ({lock_data.get('board_slot')} != {board_slot})"
     rw = str(lock_data.get("runtime_work", ""))
@@ -161,6 +173,7 @@ def select_cases(
             skip_reason=str(item.get("skip_reason", "")),
             group=group,
             extra_args=list(item.get("extra_args", [])),
+            nemu_so=str(item.get("nemu_so", "")),
         )
 
     smoke_specs = [to_spec(c, "smoke") for c in suite.get("smoke", [])]
@@ -428,6 +441,7 @@ class BoardRunner:
     def write_lock(self, bundle_id: str) -> None:
         data = {
             "owner": "uvhs-ci",
+            "repo": self.args.repo,
             "run_id": self.run_id,
             "host": socket.gethostname(),
             "design": self.args.design,
@@ -574,7 +588,7 @@ fi
 
         port = pick_free_port(self.args.relay_port)
         fpga_host = str(nfs_bundle / "fpga-host")
-        nemu_so = str(nfs_bundle / "riscv64-nemu-interpreter-so")
+        nemu_so = spec.nemu_so or str(nfs_bundle / "riscv64-nemu-interpreter-so")
         log_path = self.logs_dir / f"{spec.name}.log"
         relay_log_save = self.logs_dir / f"{spec.name}.relay.log"
         host_env_sh = str(Path(self.args.env_scripts_dir) / "fpga_diff" / "tools" / "relay" / "host_env.sh")
@@ -811,7 +825,14 @@ exit $rc
             q_out = self.query_fpgas()
             slot_info = parse_fpga_status_line(q_out, self.board_slot)
             lock_data = self.read_lock()
-            action, reason = can_reclaim_slot(slot_info, lock_data, self.board_slot, self.remote_root)
+            action, reason = can_reclaim_slot(
+                slot_info,
+                lock_data,
+                self.board_slot,
+                self.remote_root,
+                design=self.args.design,
+                repo=self.args.repo or None,
+            )
             print(f"INFO: board check -> {action}: {reason}", flush=True)
             if action == "blocked":
                 self.meta["overall_status"] = "BLOCKED"
@@ -963,6 +984,7 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     default_env = str(Path(__file__).resolve().parents[2])
     p.add_argument("--suite", default=str(Path(__file__).resolve().parent / "workloads-nutshell.json"))
     p.add_argument("--design", default="nutshell")
+    p.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
     p.add_argument("--bundle-id", default="latest")
     p.add_argument("--board-slot", default="b0.f3")
     p.add_argument("--allow-other-slot", action="store_true")
