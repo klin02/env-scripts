@@ -397,7 +397,7 @@ elif [[ "$DESIGN" == "xs-v2" || "$DESIGN" == "xs-v3" ]]; then
   fi
   (
     cd "$BUILD_DESIGN_DIR"
-    mill -i "-Djvm-xmx=${XS_JVM_XMX}" -Djvm-xss=256m "$XS_MILL_TARGET" top.TopMain "${TOPMAIN_ARGS[@]}"
+    NOOP_HOME="$BUILD_DESIGN_DIR" mill -i "-Djvm-xmx=${XS_JVM_XMX}" -Djvm-xss=256m "$XS_MILL_TARGET" top.TopMain "${TOPMAIN_ARGS[@]}"
   ) 2>&1 | tee "$LOG_DIR/01-verilog.log"
 
   echo "--- [2/5] Generate fpga-release ---"
