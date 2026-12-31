@@ -378,7 +378,6 @@ elif [[ "$DESIGN" == "xs-v2" || "$DESIGN" == "xs-v3" ]]; then
     --target-dir build/rtl
     --config "$XS_CONFIG"
     --issue "$XS_ISSUE"
-    --firtool-opt "--repl-seq-mem --repl-seq-mem-file=XSTop.sv.conf"
     --num-cores 1
     --difftest-config "$XS_DIFFTEST_CONFIG"
     --target systemverilog
@@ -391,13 +390,19 @@ elif [[ "$DESIGN" == "xs-v2" || "$DESIGN" == "xs-v3" ]]; then
     TOPMAIN_ARGS+=(--external-llc)
   fi
   if [[ "$DESIGN" == "xs-v3" ]]; then
+    # kunminghu-v3 emits self-contained SRAM RTL directly (no gen_sep_mem.sh / --repl-seq-mem).
     TOPMAIN_ARGS+=(--firtool-opt "--default-layer-specialization=disable")
   else
+    TOPMAIN_ARGS+=(--firtool-opt "--repl-seq-mem --repl-seq-mem-file=XSTop.sv.conf")
     TOPMAIN_ARGS+=(--disable-all --remove-assert --disable-clockgate)
   fi
   (
     cd "$BUILD_DESIGN_DIR"
     NOOP_HOME="$BUILD_DESIGN_DIR" mill -i "-Djvm-xmx=${XS_JVM_XMX}" -Djvm-xss=256m "$XS_MILL_TARGET" top.TopMain "${TOPMAIN_ARGS[@]}"
+    if [[ "$DESIGN" == "xs-v2" && -x ./scripts/gen_sep_mem.sh && -f build/rtl/XSTop.sv.conf ]]; then
+      echo "--- [1b/5] Generate separated SRAM modules (gen_sep_mem.sh) ---"
+      ./scripts/gen_sep_mem.sh ./scripts/vlsi_mem_gen build/rtl/XSTop.sv.conf build/rtl
+    fi
   ) 2>&1 | tee "$LOG_DIR/01-verilog.log"
 
   echo "--- [2/5] Generate fpga-release ---"
