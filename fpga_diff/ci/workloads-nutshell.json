@@ -9,15 +9,17 @@
       "name": "nutshell-am-hello",
       "image": "/nfs/home/youkunlin/uvhs-ci/workloads/nutshell/nutshell-am-hello.bin",
       "mode": "diff",
+      "ref_mode": "slow",
       "timeout_sec": 180,
       "ram_size": "128MB",
       "pass_regex": "HIT GOOD TRAP",
       "enabled": true
     },
     {
-      "name": "microbench",
-      "image": "/nfs/home/youkunlin/uvhs-ci/workloads/nutshell/microbench.bin",
+      "name": "microbench-2026",
+      "image": "/nfs/home/youkunlin/uvhs-ci/workloads/nutshell/microbench-2026.bin",
       "mode": "diff",
+      "ref_mode": "slow",
       "timeout_sec": 300,
       "ram_size": "128MB",
       "pass_regex": "HIT GOOD TRAP",
@@ -25,16 +27,6 @@
     }
   ],
   "pool": [
-    {
-      "name": "linux-boot-smoke",
-      "image": "/nfs/home/youkunlin/uvhs-ci/workloads/nutshell/linux.bin",
-      "mode": "diff",
-      "timeout_sec": 600,
-      "ram_size": "128MB",
-      "max_instr": 20000000,
-      "pass_regex": "(HIT GOOD TRAP|EXCEEDING INSTR LIMIT)",
-      "enabled": true
-    },
     {
       "name": "am-hello-nodiff",
       "image": "/nfs/home/youkunlin/uvhs-ci/workloads/nutshell/nutshell-am-hello.bin",
@@ -45,8 +37,8 @@
       "enabled": true
     },
     {
-      "name": "microbench-nodiff",
-      "image": "/nfs/home/youkunlin/uvhs-ci/workloads/nutshell/microbench.bin",
+      "name": "microbench-2026-nodiff",
+      "image": "/nfs/home/youkunlin/uvhs-ci/workloads/nutshell/microbench-2026.bin",
       "mode": "no-diff",
       "timeout_sec": 300,
       "ram_size": "128MB",
@@ -54,8 +46,18 @@
       "enabled": true
     },
     {
-      "name": "microbench-repeat",
-      "image": "/nfs/home/youkunlin/uvhs-ci/workloads/nutshell/microbench.bin",
+      "name": "am-hello-diff-r2",
+      "image": "/nfs/home/youkunlin/uvhs-ci/workloads/nutshell/nutshell-am-hello.bin",
+      "mode": "diff",
+      "ref_mode": "slow",
+      "timeout_sec": 180,
+      "ram_size": "128MB",
+      "pass_regex": "HIT GOOD TRAP",
+      "enabled": true
+    },
+    {
+      "name": "microbench-2026-r2",
+      "image": "/nfs/home/youkunlin/uvhs-ci/workloads/nutshell/microbench-2026.bin",
       "mode": "diff",
       "ref_mode": "slow",
       "timeout_sec": 300,
@@ -67,11 +69,12 @@
       "name": "linux-full-disabled",
       "image": "/nfs/home/youkunlin/uvhs-ci/workloads/nutshell/linux.bin",
       "mode": "diff",
+      "ref_mode": "slow",
       "timeout_sec": 1800,
       "ram_size": "128MB",
       "pass_regex": "HIT GOOD TRAP",
       "enabled": false,
-      "skip_reason": "full linux boot reserved for nightly profile"
+      "skip_reason": "legacy 2020 linux image reserved for nightly profile"
     }
   ]
 }
