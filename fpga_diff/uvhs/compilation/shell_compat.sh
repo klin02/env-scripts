@@ -197,6 +197,26 @@ patch_pnr_scripts() {
     exit 1
   }
   echo "INFO: selected Bash in $wrapper_count wrappers and $makefile_count PnR Makefiles; patched $worker_count signoff workers"
+
+  # Opt-in PnR acceleration knobs; skipped entirely when unset (zero default-path side effects).
+  local knob_args=()
+  [[ -n "${UVHS_PNR_MAX_THREADS:-}" ]] && knob_args+=(--max-threads "$UVHS_PNR_MAX_THREADS")
+  [[ -n "${UVHS_PNR_BIT_THREADS:-}" ]] && knob_args+=(--bit-threads "$UVHS_PNR_BIT_THREADS")
+  [[ "${UVHS_PNR_DUMP_PRE_WR_BIT:-0}" == "1" ]] && knob_args+=(--dump-pre-wr-bit)
+  [[ "${UVHS_PNR_SKIP_UTIL:-0}" == "1" ]] && knob_args+=(--skip-util)
+  [[ "${UVHS_PNR_SKIP_POSTBITSTREAM:-0}" == "1" ]] && knob_args+=(--skip-post-bitstream-tcl)
+  [[ "${UVHS_PNR_FAST_ITER:-0}" == "1" ]] && knob_args+=(--fast-iter)
+  if [[ -n "${UVHS_PNR_INCR_DCP:-}" ]]; then
+    knob_args+=(--incr-dcp "$UVHS_PNR_INCR_DCP")
+    [[ -n "${UVHS_PNR_INCR_MODE:-}" ]] && knob_args+=(--incr-mode "$UVHS_PNR_INCR_MODE")
+    [[ -n "${UVHS_PNR_INCR_FPGA:-}" ]] && knob_args+=(--incr-fpga "$UVHS_PNR_INCR_FPGA")
+    [[ -n "${UVHS_PNR_INCR_SHA256:-}" ]] && knob_args+=(--incr-sha256 "$UVHS_PNR_INCR_SHA256")
+  fi
+  if (( ${#knob_args[@]} > 0 )); then
+    local script_dir
+    script_dir=$(dirname -- "$helper")
+    python3 "$script_dir/patch_pnr_knobs.py" --pnr-dir "$pnr_dir" "${knob_args[@]}"
+  fi
 }
 
 [[ $# -eq 2 ]] || usage
