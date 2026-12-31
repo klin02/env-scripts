@@ -16,7 +16,9 @@ class TestRunSuite(unittest.TestCase):
     def test_validate_board_slot_guards(self):
         self.assertEqual(run_suite.validate_board_slot("b0.f3"), ("b0.f3", 0, 3))
         self.assertEqual(run_suite.validate_board_slot("B0.F3"), ("b0.f3", 0, 3))
-        for bad in ("b0.f0", "b0.f1", "b1.f0", "b1.f1", "b0.f2"):
+        self.assertEqual(run_suite.validate_board_slot("b0.f2"), ("b0.f2", 0, 2))
+        self.assertEqual(run_suite.validate_board_slot("B0.F2"), ("b0.f2", 0, 2))
+        for bad in ("b0.f0", "b0.f1", "b1.f0", "b1.f1", "b0.f4"):
             with self.assertRaises(ValueError):
                 run_suite.validate_board_slot(bad)
         with self.assertRaises(ValueError):

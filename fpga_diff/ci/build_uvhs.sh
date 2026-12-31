@@ -6,14 +6,23 @@ usage() {
 Usage: build_uvhs.sh [--check-only]
 
 Environment variables:
-  DESIGN                nutshell | xiangshan (default: nutshell)
-  CPU                   nutshell | kmh (default: derived from DESIGN)
+  DESIGN                nutshell | xiangshan | xs-v2 | xs-v3 | boom (default: nutshell)
+  CPU                   nutshell | kmh | boom (default: derived from DESIGN)
   DESIGN_DIR            Path to checked-out design repo (required)
   ENV_SCRIPTS_DIR       Path to env-scripts repo (default: inferred from script path)
-  BOARD_SLOT            UVHS target slot (default: b0.f3; b0.f0/b0.f1 hard-refused)
-  UVHS_V1_GLOBAL_CLOCKS Space-separated global clocks (default: "14 15 16 17")
+  BOARD_SLOT            UVHS target slot (default: b0.f3; b0.f2 allowed; b0.f0/b0.f1/b1.f0/b1.f1 hard-refused)
+  UVHS_V1_GLOBAL_CLOCKS Space-separated global clocks (default: "14 15 16 17" for b0.f3; override e.g. "18 19 20 21" for b0.f2)
   FORCE_BUILD           0 | 1 (default: 0)
   WORK_ROOT             Local NVMe build root (default: /var/tmp/uvhs-ci-work)
+  ANCHOR_ROOT           Persistent star-topology incremental anchor root (default: $WORK_ROOT/anchors)
+  UVHS_PNR_DISABLE_ACCEL Set 1 to run baseline unaccelerated UVHS PnR (default: 0)
+  UVHS_PNR_INCR_ENABLE  0 | 1 enable incremental anchor resolve/promote (default: 1)
+  UVHS_PNR_MAX_THREADS  Vivado PnR thread count (default: 8)
+  UVHS_PNR_BIT_THREADS  write_device_image/report_drc thread count (default: 8)
+  UVHS_PNR_SKIP_UTIL    0 | 1 skip report_utilization -packthru (default: 1)
+  UVHS_PNR_DUMP_PRE_WR_BIT 0 | 1 dump pnr_pre_wr_bit.dcp (default: 1)
+  UVHS_PNR_STRATEGY     Optional override (default: uv_high_fanout_explore for nutshell/boom, uv_placer_balance_slrs for xiangshan/xs-*)
+  UVHS_PNR_INCR_MODE    Optional override (default: RuntimeOptimized for nutshell/boom, TimingClosure for xiangshan/xs-*)
   ARTIFACT_REMOTE       Remote SSH host:root (default: hejian-1902:/rd_scratch/uvhs-ci)
   NFS_BUNDLE_ROOT       Shared NFS compact bundle root (default: /nfs/home/youkunlin/uvhs-ci/bundles)
   VIVADO_JOBS           Vivado parallel jobs (default: 8)
@@ -42,16 +51,43 @@ SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 ENV_SCRIPTS_DIR=${ENV_SCRIPTS_DIR:-$(cd -- "$SCRIPT_DIR/../.." && pwd)}
 DESIGN=${DESIGN:-nutshell}
 case "$DESIGN" in
-  nutshell) DEFAULT_CPU=nutshell ;;
-  xiangshan) DEFAULT_CPU=kmh ;;
-  *) echo "ERROR: unsupported DESIGN=$DESIGN (expected nutshell or xiangshan)" >&2; exit 2 ;;
+  nutshell)
+    DEFAULT_CPU=nutshell
+    DEFAULT_PNR_STRATEGY=uv_high_fanout_explore
+    DEFAULT_INCR_MODE=RuntimeOptimized
+    ;;
+  boom)
+    DEFAULT_CPU=boom
+    DEFAULT_PNR_STRATEGY=uv_high_fanout_explore
+    DEFAULT_INCR_MODE=RuntimeOptimized
+    ;;
+  xiangshan|xs-v2|xs-v3)
+    DEFAULT_CPU=kmh
+    DEFAULT_PNR_STRATEGY=uv_placer_balance_slrs
+    DEFAULT_INCR_MODE=TimingClosure
+    ;;
+  *) echo "ERROR: unsupported DESIGN=$DESIGN (expected nutshell, xiangshan, xs-v2, xs-v3, or boom)" >&2; exit 2 ;;
 esac
 CPU=${CPU:-$DEFAULT_CPU}
 DESIGN_DIR=${DESIGN_DIR:?DESIGN_DIR is required}
 BOARD_SLOT=$(printf '%s' "${BOARD_SLOT:-b0.f3}" | tr '[:upper:]' '[:lower:]')
-UVHS_V1_GLOBAL_CLOCKS=${UVHS_V1_GLOBAL_CLOCKS:-"14 15 16 17"}
+if [[ -z "${UVHS_V1_GLOBAL_CLOCKS:-}" ]]; then
+  case "$BOARD_SLOT" in
+    b0.f2) UVHS_V1_GLOBAL_CLOCKS="18 19 20 21" ;; # disjoint HDIO LVDS_25 group; verify b0.f1 before first run
+    *)     UVHS_V1_GLOBAL_CLOCKS="14 15 16 17" ;;
+  esac
+fi
 FORCE_BUILD=${FORCE_BUILD:-0}
 WORK_ROOT=${WORK_ROOT:-/var/tmp/uvhs-ci-work}
+ANCHOR_ROOT=${ANCHOR_ROOT:-"$WORK_ROOT/anchors"}
+UVHS_PNR_DISABLE_ACCEL=${UVHS_PNR_DISABLE_ACCEL:-0}
+UVHS_PNR_INCR_ENABLE=${UVHS_PNR_INCR_ENABLE:-1}
+UVHS_PNR_MAX_THREADS=${UVHS_PNR_MAX_THREADS:-8}
+UVHS_PNR_BIT_THREADS=${UVHS_PNR_BIT_THREADS:-8}
+UVHS_PNR_SKIP_UTIL=${UVHS_PNR_SKIP_UTIL:-1}
+UVHS_PNR_DUMP_PRE_WR_BIT=${UVHS_PNR_DUMP_PRE_WR_BIT:-1}
+UVHS_PNR_STRATEGY=${UVHS_PNR_STRATEGY:-$DEFAULT_PNR_STRATEGY}
+UVHS_PNR_INCR_MODE=${UVHS_PNR_INCR_MODE:-$DEFAULT_INCR_MODE}
 ARTIFACT_REMOTE=${ARTIFACT_REMOTE:-hejian-1902:/rd_scratch/uvhs-ci}
 NFS_BUNDLE_ROOT=${NFS_BUNDLE_ROOT:-/nfs/home/youkunlin/uvhs-ci/bundles}
 VIVADO_JOBS=${VIVADO_JOBS:-8}
@@ -67,10 +103,10 @@ case "$BOARD_SLOT" in
     echo "ERROR: refusing forbidden BOARD_SLOT=$BOARD_SLOT (occupied/protected)" >&2
     exit 3
     ;;
-  b0.f3) ;;
+  b0.f3|b0.f2) ;;
   *)
     if [[ "${ALLOW_OTHER_SLOT:-0}" != "1" ]]; then
-      echo "ERROR: refusing non-default BOARD_SLOT=$BOARD_SLOT (set ALLOW_OTHER_SLOT=1 to override)" >&2
+      echo "ERROR: refusing non-default BOARD_SLOT=$BOARD_SLOT (only b0.f3/b0.f2 permitted without ALLOW_OTHER_SLOT=1)" >&2
       exit 3
     fi
     ;;
@@ -297,6 +333,46 @@ if [[ -f "$COMPAT_PCRE" ]]; then
   export LD_LIBRARY_PATH="$(dirname "$COMPAT_PCRE")${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 fi
 
+# Opt-in PR #221 L1 acceleration & star-topology golden anchor resolution.
+ANCHOR_MGR="$ENV_SCRIPTS_DIR/fpga_diff/uvhs/compilation/anchor_manager.py"
+UVHS_PNR_ARGS=()
+ANCHOR_DCP=""
+ANCHOR_SHA=""
+ANCHOR_USED_ID=""
+if [[ "$UVHS_PNR_DISABLE_ACCEL" != "1" ]]; then
+  UVHS_PNR_ARGS+=(
+    "UVHS_PNR_MAX_THREADS=$UVHS_PNR_MAX_THREADS"
+    "UVHS_PNR_BIT_THREADS=$UVHS_PNR_BIT_THREADS"
+    "UVHS_PNR_SKIP_UTIL=$UVHS_PNR_SKIP_UTIL"
+    "UVHS_PNR_DUMP_PRE_WR_BIT=$UVHS_PNR_DUMP_PRE_WR_BIT"
+    "UVHS_PNR_STRATEGY=$UVHS_PNR_STRATEGY"
+  )
+  ANCHOR_ACTIVE="$ANCHOR_ROOT/build/incr-anchors/$DESIGN/uvhs/$BOARD_SLOT/active"
+  if [[ "$UVHS_PNR_INCR_ENABLE" == "1" && "$FORCE_BUILD" != "1" && -f "$ANCHOR_MGR" && ( -L "$ANCHOR_ACTIVE" || -d "$ANCHOR_ACTIVE" ) ]]; then
+    if ANCHOR_JSON=$(python3 "$ANCHOR_MGR" resolve \
+      --root "$ANCHOR_ROOT" --design "$DESIGN" --chip "$BOARD_SLOT" --vivado-version 2024.2 2>&1); then
+      read -r ANCHOR_DCP ANCHOR_SHA ANCHOR_USED_ID < <(python3 -c '
+import json, os, sys
+d = json.loads(sys.stdin.read())
+print(d["dcp"], d["sha256"], os.path.basename(d["anchor_dir"]))
+' <<< "$ANCHOR_JSON")
+      if [[ -n "$ANCHOR_DCP" && -n "$ANCHOR_SHA" ]]; then
+        echo "INFO: using star-topology golden anchor $ANCHOR_USED_ID (mode=$UVHS_PNR_INCR_MODE)"
+        UVHS_PNR_ARGS+=(
+          "UVHS_PNR_INCR_DCP=$ANCHOR_DCP"
+          "UVHS_PNR_INCR_SHA256=$ANCHOR_SHA"
+          "UVHS_PNR_INCR_MODE=$UVHS_PNR_INCR_MODE"
+        )
+      fi
+    else
+      echo "WARN: golden anchor resolve failed, falling back to clean full PnR: $ANCHOR_JSON" >&2
+    fi
+  fi
+  echo "INFO: UVHS PnR accel enabled: ${UVHS_PNR_ARGS[*]}"
+else
+  echo "INFO: UVHS PnR accel disabled (baseline mode)"
+fi
+
 "${TIME_CMD[@]}" make -C "$ENV_SCRIPTS_DIR/fpga_diff" uvhs \
   ENV_SCRIPTS_HOME="$STAGE_DIR/uvhs-out" \
   FPGA_BACKEND=uvhs \
@@ -310,6 +386,7 @@ fi
   VIVADO_JOBS="$VIVADO_JOBS" \
   CORE_DIR="$RELEASE_HOME/build" \
   SUFFIX="$PRJ_SUFFIX" \
+  "${UVHS_PNR_ARGS[@]}" \
   2>&1 | tee "$LOG_DIR/05-uvhs.log"
 
 FRONTEND_LOG="$UVHS_WORK_DIR/frontend_run.log"
@@ -329,6 +406,60 @@ if (( FRONTEND_OK != 1 || BACKEND_OK != 1 )); then
 fi
 [[ -d "$HW_DAT" ]] || { echo "ERROR: hw.dat directory missing: $HW_DAT" >&2; exit 1; }
 
+# Star-topology golden anchor promotion: only promote from clean full builds
+# (never from incremental builds) when DCP + verified WNS>=0, WHS>=0, DRC==0 exist.
+ANCHOR_PROMOTED_ID=""
+if [[ "$UVHS_PNR_DISABLE_ACCEL" != "1" && "$UVHS_PNR_INCR_ENABLE" == "1" && "$UVHS_PNR_DUMP_PRE_WR_BIT" == "1" && -z "$ANCHOR_USED_ID" && -f "$ANCHOR_MGR" ]]; then
+  PROMOTE_INFO=$(python3 - "$HW_DAT" "$BOARD_SLOT" "$BACKEND_LOG" <<'PY'
+import glob, json, os, re, sys
+hw_dat, slot, be_log = sys.argv[1:4]
+m = re.fullmatch(r"b([0-9]+)\.f([0-9]+)", slot.lower())
+if not m:
+    sys.exit(0)
+bdir, fdir = f"B{m.group(1)}", f"F{m.group(2)}"
+cands = sorted(glob.glob(os.path.join(hw_dat, "Compile", "PnR", bdir, fdir, "vivado", "Rundir", "*", "bitstream", "pnr_pre_wr_bit.dcp")))
+if not cands:
+    print(json.dumps({"skip": "pnr_pre_wr_bit.dcp not found"}))
+    sys.exit(0)
+dcp = cands[-1]
+rundir = os.path.dirname(os.path.dirname(dcp))
+be_txt = open(be_log, "r", encoding="utf-8", errors="replace").read() if os.path.isfile(be_log) else ""
+wns_m = re.findall(r"\(WNS:\s*([+-]?[0-9]+(?:\.[0-9]+)?)\)", be_txt)
+whs_m = re.findall(r"\bWHS[:=\s]+([+-]?[0-9]+(?:\.[0-9]+)?)", be_txt)
+drc_m = None
+viv_logs = sorted(glob.glob(os.path.join(rundir, "Log", "*.log")))
+for vl in viv_logs:
+    vt = open(vl, "r", encoding="utf-8", errors="replace").read()
+    if not whs_m:
+        whs_m = re.findall(r"\bWHS\(ns\)\s*[:|]?\s*([+-]?[0-9]+(?:\.[0-9]+)?)", vt)
+    dm = re.findall(r"report_drc completed.*?(\d+)\s+Errors", vt, re.I | re.S)
+    if dm:
+        drc_m = int(dm[-1])
+    elif drc_m is None and re.search(r"ERROR:\s*\[DRC\s", vt):
+        drc_m = len(re.findall(r"ERROR:\s*\[DRC\s", vt))
+if not wns_m or not whs_m or drc_m is None:
+    print(json.dumps({"skip": f"incomplete metrics (wns={bool(wns_m)} whs={bool(whs_m)} drc={drc_m})", "dcp": dcp}))
+    sys.exit(0)
+print(json.dumps({"dcp": dcp, "wns": float(wns_m[-1]), "whs": float(whs_m[-1]), "drc": int(drc_m)}))
+PY
+)
+  PROMOTE_DCP=$(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print("" if "skip" in d else d["dcp"])' "$PROMOTE_INFO")
+  if [[ -n "$PROMOTE_DCP" ]]; then
+    read -r P_WNS P_WHS P_DRC < <(python3 -c 'import json,sys; d=json.loads(sys.argv[1]); print(d["wns"], d["whs"], d["drc"])' "$PROMOTE_INFO")
+    if PROMOTE_OUT=$(python3 "$ANCHOR_MGR" promote \
+      --root "$ANCHOR_ROOT" --design "$DESIGN" --chip "$BOARD_SLOT" --tag "$BUNDLE_ID" \
+      --dcp "$PROMOTE_DCP" --vivado-version 2024.2 --git-commit "$DESIGN_SHA" \
+      --wns "$P_WNS" --whs "$P_WHS" --drc-errors "$P_DRC" --keep 3 2>&1); then
+      ANCHOR_PROMOTED_ID=$(python3 -c 'import json,sys; print(json.loads(sys.stdin.read()).get("active",""))' <<< "$PROMOTE_OUT" 2>/dev/null || true)
+      echo "INFO: promoted golden anchor $ANCHOR_PROMOTED_ID (WNS=$P_WNS WHS=$P_WHS DRC=$P_DRC)"
+    else
+      echo "INFO: golden anchor promote refused/skipped: $PROMOTE_OUT"
+    fi
+  else
+    echo "INFO: skipping golden anchor promote: $PROMOTE_INFO"
+  fi
+fi
+
 FINISHED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 END_EPOCH=$(date +%s)
 DURATION_SEC=$((END_EPOCH - START_EPOCH))
@@ -337,7 +468,9 @@ MANIFEST_PATH="$STAGE_DIR/manifest.json"
 python3 - "$MANIFEST_PATH" "$HW_DAT" "$FPGA_HOST_BIN" "$NEMU_SO_STAGE" "$FRONTEND_LOG" "$BACKEND_LOG" "$LOG_DIR/time.log" \
   "$BUNDLE_ID" "$DESIGN" "$CPU" "$BOARD_SLOT" "$UVHS_V1_GLOBAL_CLOCKS" \
   "$DESIGN_SHA" "$DIFFTEST_SHA" "$ENV_SCRIPTS_SHA" "$BUILD_HOST" \
-  "$STARTED_AT" "$FINISHED_AT" "$DURATION_SEC" <<'PY'
+  "$STARTED_AT" "$FINISHED_AT" "$DURATION_SEC" \
+  "$UVHS_PNR_DISABLE_ACCEL" "$UVHS_PNR_MAX_THREADS" "$UVHS_PNR_BIT_THREADS" \
+  "$UVHS_PNR_SKIP_UTIL" "$UVHS_PNR_STRATEGY" "$ANCHOR_USED_ID" "$ANCHOR_PROMOTED_ID" <<'PY'
 import glob, hashlib, json, os, re, sys
 
 (
@@ -345,7 +478,9 @@ import glob, hashlib, json, os, re, sys
     bundle_id, design, cpu, board_slot, global_clocks,
     design_sha, difftest_sha, env_sha, build_host,
     started_at, finished_at, duration_sec,
-) = sys.argv[1:20]
+    pnr_disable_accel, pnr_max_threads, pnr_bit_threads,
+    pnr_skip_util, pnr_strategy, anchor_used, anchor_promoted,
+) = sys.argv[1:27]
 
 def sha256_file(path):
     h = hashlib.sha256()
@@ -411,6 +546,15 @@ manifest = {
     "clk5_mhz": float(clk_match[-1]) if clk_match else None,
     "frontend_ok": "UVHS_FRONTEND_SUCCESS" in fe_text.splitlines(),
     "backend_ok": "UVHS_BACKEND_SUCCESS" in be_text.splitlines(),
+    "pnr_accel": {
+        "enabled": pnr_disable_accel != "1",
+        "max_threads": int(pnr_max_threads) if pnr_disable_accel != "1" else None,
+        "bit_threads": int(pnr_bit_threads) if pnr_disable_accel != "1" else None,
+        "skip_util": pnr_skip_util == "1" if pnr_disable_accel != "1" else False,
+        "strategy": pnr_strategy if pnr_disable_accel != "1" else None,
+        "anchor_used": anchor_used or None,
+        "anchor_promoted": anchor_promoted or None,
+    },
     "host_files": {
         "fpga-host": {"size": os.path.getsize(fpga_host), "sha256": sha256_file(fpga_host)},
         "riscv64-nemu-interpreter-so": {"size": os.path.getsize(nemu_so), "sha256": sha256_file(nemu_so)},

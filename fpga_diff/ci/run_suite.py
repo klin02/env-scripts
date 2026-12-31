@@ -88,8 +88,8 @@ def validate_board_slot(slot: str, allow_other: bool = False) -> Tuple[str, int,
         raise ValueError(f"Invalid board slot '{slot}' (expected b<N>.f<M>)")
     if norm in FORBIDDEN_SLOTS:
         raise ValueError(f"REFUSED forbidden board slot '{norm}' (shared/occupied box guard)")
-    if norm != "b0.f3" and not allow_other:
-        raise ValueError(f"REFUSED non-default board slot '{norm}' (only b0.f3 permitted)")
+    if norm not in ("b0.f3", "b0.f2") and not allow_other:
+        raise ValueError(f"REFUSED non-default board slot '{norm}' (only b0.f3/b0.f2 permitted without --allow-other-slot)")
     return norm, int(m.group(1)), int(m.group(2))
 
 
@@ -375,6 +375,8 @@ class BoardRunner:
         self.board_slot, self.gbus_board, self.gbus_fpga = validate_board_slot(
             args.board_slot, allow_other=args.allow_other_slot
         )
+        if not args.global_clocks:
+            args.global_clocks = "18 19 20 21" if self.board_slot == "b0.f2" else "14 15 16 17"
         self.ssh_opts = build_ssh_opts(args.ssh_control_path)
         self.remote_host = args.remote_host
         self.remote_root = args.remote_root.rstrip("/")
@@ -966,7 +968,7 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     p.add_argument("--bundle-id", default="latest")
     p.add_argument("--board-slot", default="b0.f3")
     p.add_argument("--allow-other-slot", action="store_true")
-    p.add_argument("--global-clocks", default="14 15 16 17")
+    p.add_argument("--global-clocks", default="")
     p.add_argument("--remote-host", default="hejian-1902")
     p.add_argument("--remote-root", default="/rd_scratch/uvhs-ci")
     p.add_argument("--nfs-bundle-root", default="/nfs/home/youkunlin/uvhs-ci/bundles")
