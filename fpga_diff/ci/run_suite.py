@@ -664,11 +664,11 @@ exit $rc
                 self.preempted_sig = exc.sig_name
                 try:
                     os.killpg(self.active_proc.pid, signal.SIGINT)
-                    self.active_proc.wait(timeout=3)
+                    self.active_proc.wait(timeout=1.0)
                 except Exception:
                     try:
                         os.killpg(self.active_proc.pid, signal.SIGKILL)
-                        self.active_proc.wait(timeout=2)
+                        self.active_proc.wait(timeout=1.0)
                     except Exception:
                         pass
                 return CaseResult(
@@ -765,8 +765,10 @@ exit $rc
             "design_sha": "",
             "env_scripts_sha": "",
             "overall_status": "RUNNING",
-            "post_board_state": "unknown",
+            "post_board_state": "pending",
         }
+        # Immediately replace any prior workspace outputs before touching hardware.
+        write_outputs(self.out_dir, self.meta, self.results, None)
 
         if self.args.dry_run:
             for c in cases:
@@ -876,6 +878,9 @@ exit $rc
             for rem in cases:
                 if rem.name not in seen:
                     self.results.append(CaseResult(rem.name, rem.group, rem.mode, "PREEMPTED", note=f"preempted by {exc.sig_name}"))
+            self.meta["overall_status"] = "PREEMPTED"
+            self.meta["post_board_state"] = "releasing (preempted)"
+            write_outputs(self.out_dir, self.meta, self.results, None)
         except Exception as exc:
             self.meta["overall_status"] = "ERROR"
             self.meta["blocked_reason"] = str(exc)
@@ -884,10 +889,18 @@ exit $rc
             # Disable preemption handler during cleanup so teardown finishes cleanly.
             signal.signal(signal.SIGINT, signal.SIG_IGN)
             signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            if self.preempted_sig:
+                seen = {r.name for r in self.results}
+                for rem in cases:
+                    if rem.name not in seen:
+                        self.results.append(CaseResult(rem.name, rem.group, rem.mode, "PREEMPTED", note=f"preempted by {self.preempted_sig}"))
+                self.meta["overall_status"] = "PREEMPTED"
+                self.meta["post_board_state"] = "releasing (preempted)"
+                write_outputs(self.out_dir, self.meta, self.results, None)
             if self.active_proc is not None:
                 try:
                     os.killpg(self.active_proc.pid, signal.SIGINT)
-                    self.active_proc.wait(timeout=3)
+                    self.active_proc.wait(timeout=1.5)
                 except Exception:
                     try:
                         os.killpg(self.active_proc.pid, signal.SIGKILL)
