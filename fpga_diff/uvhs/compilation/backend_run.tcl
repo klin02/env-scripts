@@ -5,7 +5,24 @@
 source [file join [file dirname [file normalize [info script]]] flow_common.tcl]
 set_working_space hw.dat
 
-set_parallel_option -max_threads 4 -max_processes 8 -label fpga
+set fpga_diff_pnr_threads [uvhs::env_or_default UVHS_PNR_MAX_THREADS 4]
+set fpga_diff_pnr_procs [uvhs::env_or_default UVHS_PNR_MAX_PROCESSES 8]
+set fpga_diff_bit_threads [string trim [uvhs::env_or_default UVHS_PNR_BIT_THREADS ""]]
+if {![string is integer -strict $fpga_diff_pnr_threads] || $fpga_diff_pnr_threads < 1 || $fpga_diff_pnr_threads > 32} {
+    error "UVHS_PNR_MAX_THREADS must be an integer in \[1, 32], got '$fpga_diff_pnr_threads'"
+}
+if {![string is integer -strict $fpga_diff_pnr_procs] || $fpga_diff_pnr_procs < 1 || $fpga_diff_pnr_procs > 64} {
+    error "UVHS_PNR_MAX_PROCESSES must be an integer in \[1, 64], got '$fpga_diff_pnr_procs'"
+}
+if {$fpga_diff_bit_threads ne "" && (![string is integer -strict $fpga_diff_bit_threads] || $fpga_diff_bit_threads < 1 || $fpga_diff_bit_threads > 32)} {
+    error "UVHS_PNR_BIT_THREADS must be an integer in \[1, 32], got '$fpga_diff_bit_threads'"
+}
+set_parallel_option -max_threads $fpga_diff_pnr_threads -max_processes $fpga_diff_pnr_procs -label fpga
+
+set fpga_diff_fast_iter [uvhs::env_or_default UVHS_PNR_FAST_ITER 0]
+if {$fpga_diff_fast_iter ni {0 1}} {
+    error "UVHS_PNR_FAST_ITER must be 0 or 1, got '$fpga_diff_fast_iter'"
+}
 
 set_option time.auto_clock_config true
 set_option time.group_io_logic false
@@ -14,8 +31,8 @@ set_option part.allow_timing_group_merge false
 set_option clock.transform_clock.multi_iteration true
 set_option clock.glitch.force_transform true
 set_option clock.async_control.force_accept true
-set_option time.enable_sign_off true
-set_option time.incremental_sign_off true
+set_option time.enable_sign_off [expr {$fpga_diff_fast_iter eq "1" ? "false" : "true"}]
+set_option time.incremental_sign_off [expr {$fpga_diff_fast_iter eq "1" ? "false" : "true"}]
 
 set uvhs_platform [string toupper [uvhs::env_or_default UVHS_PLATFORM U2.2]]
 set uvhs_hostif [string toupper [uvhs::env_or_default DIFFTEST_HOSTIF XDMA]]
@@ -244,19 +261,29 @@ reopt_design -verbose
 bind_system
 save_runtime_data
 
+set fpga_diff_pnr_strategy [string trim [uvhs::env_or_default UVHS_PNR_STRATEGY uv_placer_balance_slrs]]
+if {$fpga_diff_pnr_strategy eq ""} {
+    set fpga_diff_pnr_strategy uv_placer_balance_slrs
+}
 set_option compile.resourceUsageLimit 100
 set_option compile.strategyNum 1
-set_option compile.strategy0 uv_placer_balance_slrs
+set_option compile.strategy0 $fpga_diff_pnr_strategy
 set_option compile.stage.preOpt \
     [uvhs::path vivado_pre_opt.tcl]
 
-compile_fpga -parallel_option fpga -genScriptOnly -explore
+set fpga_diff_compile_args [list -parallel_option fpga]
+set fpga_diff_pnr_fpgas [string trim [uvhs::env_or_default UVHS_PNR_FPGAS ""]]
+if {$fpga_diff_pnr_fpgas ne ""} {
+    lappend fpga_diff_compile_args -fpga [regexp -all -inline {\S+} $fpga_diff_pnr_fpgas]
+}
+
+compile_fpga {*}$fpga_diff_compile_args -genScriptOnly -explore
 set shell_helper [uvhs::path shell_compat.sh]
 if {![file isfile $shell_helper]} {
     error "UVHS shell compatibility helper not found: $shell_helper"
 }
 exec bash $shell_helper patch-pnr hw.dat/Compile/PnR
-compile_fpga -parallel_option fpga -runOnly -explore
+compile_fpga {*}$fpga_diff_compile_args -runOnly -explore
 
 report_path -max_path 100
 report_system_performance

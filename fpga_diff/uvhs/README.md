@@ -92,6 +92,44 @@ VP1902):
   and configures only this design's global clocks (supporting optional
   `UVHS_CPU_FREQ_HZ`).
 
+### Optional PnR acceleration knobs (`UVHS_PNR_*`)
+
+All `UVHS_PNR_*` knobs default to empty/`0` so existing U2.2 and V1 builds keep
+identical default behavior. Both UVHS-1 (`U2.2` / VU19P) and UVHS-2 (`V1` / VP1902)
+generated scripts are supported through `shell_compat.sh patch-pnr` and
+`compilation/patch_pnr_knobs.py`:
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `UVHS_PNR_MAX_THREADS` / `UVHS_PNR_MAX_PROCESSES` | `4` / `8` | Sets UVHS parallel limits and patches `vivadoMaxThread` (`8` is the empirical efficiency sweet spot; `>8` increases RAM with minimal speedup). |
+| `UVHS_PNR_BIT_THREADS` | *(unset, 2)* | Unlocks bytecode 2-thread cap on `write_bitstream` (VU19P) / `write_device_image` (VP1902) and `report_drc` (recommended: `8`). |
+| `UVHS_PNR_STRATEGY` | `uv_placer_balance_slrs` | Selects a lighter built-in strategy for low-utilization designs (e.g. `uv_high_fanout_explore` on V1 NutShell/BOOM, `Performance_WLBlockPlacementFanoutOpt` on U2.2). |
+| `UVHS_PNR_FPGAS` | *(all)* | Limits `compile_fpga` to specific FPGAs (e.g. `b0.f2`). |
+| `UVHS_PNR_DUMP_PRE_WR_BIT` | `0` | Sets `dcp_dump=320` and `rpt_dump=192` to dump final `pnr_pre_wr_bit.dcp` (automatically enabled when `SKIP_POSTBITSTREAM=1` or `FAST_ITER=1`). |
+| `UVHS_PNR_SKIP_UTIL` | `0` | Skips post-bitstream single-threaded `report_utilization -packthru`. |
+| `UVHS_PNR_SKIP_POSTBITSTREAM` / `UVHS_PNR_FAST_ITER` | `0` / `0` | Skips blocking post-bitstream Tcl (and `::UV_TIMER_NS::Main` / UVHS signoff in `FAST_ITER=1`) on the critical path, and emits `run_offline_signoff.tcl` for standalone Vivado timing/DRC/CDC reports on `pnr_pre_wr_bit.dcp`. |
+| `UVHS_PNR_INCR_DCP` / `_MODE` / `_FPGA` / `_SHA256` | *(unset)* | Fail-closed external read-only anchor injection after `post_opt` (`RuntimeOptimized` \| `TimingClosure` \| `Quick`). Relative paths resolve from the `make` working directory via `abspath`. Manage per-chip golden (`WNS>=0`, `WHS>=0`, `DRC==0`) anchors with `uvhs/compilation/anchor_manager.py` (`promote` / `resolve`). |
+
+```sh
+# Run from env-scripts/fpga_diff:
+# Fast VP1902 NutShell CI build (8T PnR + 8T write_device_image + lighter strategy + anchor dump)
+make uvhs UVHS_PLATFORM=V1 CPU=nutshell DIFFTEST_HOSTIF=GBUS CORE_DIR=/path/to/release/build \
+  UVHS_PNR_MAX_THREADS=8 UVHS_PNR_BIT_THREADS=8 UVHS_PNR_STRATEGY=uv_high_fanout_explore \
+  UVHS_PNR_SKIP_UTIL=1 UVHS_PNR_DUMP_PRE_WR_BIT=1 SUFFIX=fast
+
+# Promote a timing-closed checkpoint, verify via resolve, and run incremental PnR
+python3 uvhs/compilation/anchor_manager.py promote \
+  --root /path/to/anchor-root --design nutshell --chip b0.f3 --tag golden \
+  --dcp <work>/hw.dat/Compile/PnR/B0/F3/vivado/Rundir/Strategy_*/bitstream/pnr_pre_wr_bit.dcp \
+  --wns 0.275 --whs 0.010 --drc-errors 0
+python3 uvhs/compilation/anchor_manager.py resolve \
+  --root /path/to/anchor-root --design nutshell --chip b0.f3 --vivado-version 2024.2
+make uvhs UVHS_PLATFORM=V1 CPU=nutshell DIFFTEST_HOSTIF=GBUS CORE_DIR=/path/to/release/build \
+  UVHS_PNR_MAX_THREADS=8 UVHS_PNR_BIT_THREADS=8 UVHS_PNR_STRATEGY=uv_high_fanout_explore \
+  UVHS_PNR_SKIP_UTIL=1 UVHS_PNR_INCR_DCP=/path/to/anchor-root/build/incr-anchors/nutshell/uvhs/b0.f3/active/pre_wr_bit.dcp \
+  UVHS_PNR_INCR_MODE=RuntimeOptimized SUFFIX=incr
+```
+
 `RTL_INCLUDE` is optional. `uvhs` is the stable build entry point: it runs the
 frontend and backend in order, generates the per-FPGA bitstreams, and commits
 the runtime database.

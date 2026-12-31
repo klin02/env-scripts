@@ -27,6 +27,21 @@ UVHS_SHELL_BIN := $(if $(filter V1,$(UVHS_PLATFORM)),uvhs2_shell,uv_shell)
 UVHS_RT_SHELL_ARGS := $(if $(filter V1,$(UVHS_PLATFORM)),-t runtime -device V1 -work,-rt_shell -workdir)
 UVHS_LUT_FILL_RATE ?= $(if $(filter kmh,$(CPU)),70,)
 UVHS_LUT6_FILL_RATE ?= $(if $(filter kmh,$(CPU)),35,)
+# Opt-in PnR acceleration knobs (all empty/0 by default -> zero default-path change).
+UVHS_PNR_MAX_THREADS ?=
+UVHS_PNR_MAX_PROCESSES ?=
+UVHS_PNR_STRATEGY ?=
+UVHS_PNR_FPGAS ?=
+UVHS_PNR_BIT_THREADS ?=
+UVHS_PNR_DUMP_PRE_WR_BIT ?= 0
+UVHS_PNR_SKIP_UTIL ?= 0
+UVHS_PNR_SKIP_POSTBITSTREAM ?= 0
+UVHS_PNR_FAST_ITER ?= 0
+UVHS_PNR_INCR_DCP ?=
+UVHS_PNR_INCR_DCP_PATH := $(if $(strip $(UVHS_PNR_INCR_DCP)),$(abspath $(UVHS_PNR_INCR_DCP)),)
+UVHS_PNR_INCR_MODE ?=
+UVHS_PNR_INCR_FPGA ?=
+UVHS_PNR_INCR_SHA256 ?=
 
 UVHS_DDR_RTL_INST := fpga_top_debug.core_def.U_UVHS_UVW_AXI4_TO_DDR4
 UVHS_RUNTIME_LIB_DIR := $(UVHS_WORK_DIR)/.uvhs-runtime-lib
@@ -79,7 +94,20 @@ UVHS_FLOW_ENV = \
 	DIFFTEST_HOST_DEFINE="$(DIFFTEST_HOST_DEFINE)" \
 	UVHS_KEEP_FPGAS="$(UVHS_KEEP_FPGAS)" \
 	UVHS_LUT_FILL_RATE="$(UVHS_LUT_FILL_RATE)" \
-	UVHS_LUT6_FILL_RATE="$(UVHS_LUT6_FILL_RATE)"
+	UVHS_LUT6_FILL_RATE="$(UVHS_LUT6_FILL_RATE)" \
+	UVHS_PNR_MAX_THREADS="$(UVHS_PNR_MAX_THREADS)" \
+	UVHS_PNR_MAX_PROCESSES="$(UVHS_PNR_MAX_PROCESSES)" \
+	UVHS_PNR_STRATEGY="$(UVHS_PNR_STRATEGY)" \
+	UVHS_PNR_FPGAS="$(UVHS_PNR_FPGAS)" \
+	UVHS_PNR_BIT_THREADS="$(UVHS_PNR_BIT_THREADS)" \
+	UVHS_PNR_DUMP_PRE_WR_BIT="$(UVHS_PNR_DUMP_PRE_WR_BIT)" \
+	UVHS_PNR_SKIP_UTIL="$(UVHS_PNR_SKIP_UTIL)" \
+	UVHS_PNR_SKIP_POSTBITSTREAM="$(UVHS_PNR_SKIP_POSTBITSTREAM)" \
+	UVHS_PNR_FAST_ITER="$(UVHS_PNR_FAST_ITER)" \
+	UVHS_PNR_INCR_DCP="$(UVHS_PNR_INCR_DCP_PATH)" \
+	UVHS_PNR_INCR_MODE="$(UVHS_PNR_INCR_MODE)" \
+	UVHS_PNR_INCR_FPGA="$(UVHS_PNR_INCR_FPGA)" \
+	UVHS_PNR_INCR_SHA256="$(UVHS_PNR_INCR_SHA256)"
 
 .PHONY: uvhs uvhs_project uvhs_preflight uvhs_prepare \
 	uvhs_frontend uvhs_backend uvhs_clean uvhs_write_bitstream \
@@ -115,6 +143,7 @@ uvhs_preflight: check_project_name
 		done; \
 		for file in \
 			"$(UVHS_COMPILATION_DIR)/vivado_pre_opt.tcl" \
+			"$(UVHS_COMPILATION_DIR)/patch_pnr_knobs.py" \
 			"$(UVHS_COMPILATION_DIR)/partition.tcl"; do \
 			[[ -f "$$file" ]] || { echo "ERROR: file not found: $$file" >&2; exit 1; }; \
 		done; \
@@ -134,6 +163,9 @@ uvhs_preflight: check_project_name
 		fi; \
 		if [[ -n "$(UVHS_PROBE_PATH)" && ! -f "$(UVHS_PROBE_PATH)" ]]; then \
 			echo "ERROR: UVHS probe script not found: $(UVHS_PROBE_PATH)" >&2; exit 1; \
+		fi; \
+		if [[ -n "$(UVHS_PNR_INCR_DCP_PATH)" && ! -f "$(UVHS_PNR_INCR_DCP_PATH)" ]]; then \
+			echo "ERROR: UVHS incremental anchor DCP not found: $(UVHS_PNR_INCR_DCP_PATH)" >&2; exit 1; \
 		fi'
 
 uvhs_prepare: uvhs_preflight
