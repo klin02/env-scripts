@@ -64,11 +64,10 @@
       "image": "/nfs/home/youkunlin/workspace/minjie-playground/ready-to-run/xiangshan-linux-hello-calculix-user/xiangshan-linux-hello-calculix-user.bin",
       "mode": "diff",
       "ref_mode": "fork",
-      "timeout_sec": 1200,
+      "timeout_sec": 2400,
       "ram_size": "2GB",
       "pass_regex": "HIT GOOD TRAP",
-      "enabled": false,
-      "skip_reason": "full calculix exceeds 1200s timeout (>20 min at ~18 MHz, zero mismatch verified in run 53077718025)"
+      "enabled": true
     },
     {
       "name": "spec06-400_perlbench",
