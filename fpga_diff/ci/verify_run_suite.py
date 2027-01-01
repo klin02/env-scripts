@@ -2,6 +2,7 @@
 """Unit tests for fpga_diff/ci/run_suite.py (no hardware required)."""
 
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -174,6 +175,51 @@ uvhs-ethusb  B0.F2  B0.F2  on  link down       false  0000
             md = summary.read_text()
             self.assertIn("SKIPPED", md)
             self.assertIn("PREEMPTED", md)
+
+    def test_nfs_log_persistence_and_failure_details(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            out = root / "out"
+            nfs_dir = root / "nfs-logs" / "xs-v2" / "run-cur"
+            (out / "logs").mkdir(parents=True)
+            log_file = out / "logs" / "case1.log"
+            log_file.write_text("\n".join(f"line-{i}" for i in range(80)) + "\n", encoding="utf-8")
+            relay_file = out / "logs" / "case1.relay.log"
+            relay_file.write_text("READY\n", encoding="utf-8")
+
+            # Seed 3 old run dirs and verify pruning keeps latest keep=2 (1 old + current)
+            for idx in range(3):
+                d = nfs_dir.parent / f"old-{idx}"
+                d.mkdir(parents=True)
+                os.utime(d, (1000 + idx, 1000 + idx))
+            run_suite.prune_old_run_dirs(nfs_dir.parent, keep=2, current_run_id="run-cur")
+            remaining = sorted(p.name for p in nfs_dir.parent.iterdir() if p.is_dir())
+            self.assertEqual(remaining, ["old-2"])
+
+            args = run_suite.parse_args([
+                "--design", "xs-v2", "--run-id", "run-cur",
+                "--nfs-log-root", str(root / "nfs-logs"),
+                "--out-dir", str(out),
+            ])
+            runner = run_suite.BoardRunner(args)
+            res = run_suite.CaseResult("case1", "pool", "diff", "FAIL", 3.0, 1, note="DiffTest MISMATCH", log_file=str(log_file))
+            runner.persist_case_logs(res)
+            self.assertTrue((nfs_dir / "logs" / "case1.log").is_file())
+            self.assertTrue((nfs_dir / "logs" / "case1.relay.log").is_file())
+            self.assertEqual(res.nfs_log_file, str(nfs_dir / "logs" / "case1.log"))
+            tail_txt = run_suite.extract_failure_tail(str(log_file), max_lines=60)
+            self.assertIn("line-79", tail_txt)
+            self.assertNotIn("line-19\n", tail_txt)
+
+            meta = {"design": "xs-v2", "board_slot": "b0.f3", "overall_status": "FAIL", "nfs_log_dir": str(nfs_dir)}
+            summary = out / "gh_summary.md"
+            run_suite.write_outputs(out, meta, [res], str(summary), nfs_dir)
+            self.assertTrue((nfs_dir / "results.json").is_file())
+            self.assertTrue((nfs_dir / "summary.md").is_file())
+            md = summary.read_text()
+            self.assertIn(str(nfs_dir / "logs" / "case1.log"), md)
+            self.assertIn("### Failure Details", md)
+            self.assertIn("line-79", md)
 
     def test_dry_run_skip_only_passes(self):
         with tempfile.TemporaryDirectory() as td:

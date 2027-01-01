@@ -19,6 +19,7 @@ import os
 import random
 import re
 import shlex
+import shutil
 import signal
 import socket
 import subprocess
@@ -74,6 +75,7 @@ class CaseResult:
     ipc: str = ""
     note: str = ""
     log_file: str = ""
+    nfs_log_file: str = ""
 
 
 class PreemptSignal(Exception):
@@ -353,11 +355,61 @@ def pick_free_port(preferred: int) -> int:
             return s.getsockname()[1]
 
 
+def extract_failure_tail(log_path: str, max_lines: int = 60, max_bytes: int = 16384) -> str:
+    if not log_path:
+        return ""
+    p = Path(log_path)
+    if not p.is_file():
+        return ""
+    try:
+        with p.open("rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            size = fh.tell()
+            fh.seek(max(0, size - max_bytes), os.SEEK_SET)
+            raw = fh.read().decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+    lines = raw.splitlines()
+    return "\n".join(lines[-max_lines:])
+
+
+def copy_file_atomic(src: Path, dst: Path) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dst.with_name(f".{dst.name}.tmp.{os.getpid()}")
+    shutil.copy2(src, tmp)
+    tmp.replace(dst)
+
+
+def prune_old_run_dirs(design_log_root: Path, keep: int, current_run_id: str) -> None:
+    if keep <= 0 or not design_log_root.is_dir():
+        return
+    try:
+        dirs = [d for d in design_log_root.iterdir() if d.is_dir() and d.name != current_run_id]
+        dirs.sort(key=lambda d: d.stat().st_mtime, reverse=True)
+        for old in dirs[max(0, keep - 1):]:
+            shutil.rmtree(old, ignore_errors=True)
+    except OSError as exc:
+        print(f"WARN: failed to prune old NFS run logs in {design_log_root}: {exc}", flush=True)
+
+
+def sync_outputs_to_nfs(out_dir: Path, nfs_log_dir: Optional[Path]) -> None:
+    if nfs_log_dir is None:
+        return
+    for name in ("results.json", "junit.xml", "summary.md"):
+        src = out_dir / name
+        if src.is_file():
+            try:
+                copy_file_atomic(src, nfs_log_dir / name)
+            except OSError as exc:
+                print(f"WARN: failed to sync {name} to {nfs_log_dir}: {exc}", flush=True)
+
+
 def write_outputs(
     out_dir: Path,
     meta: dict,
     results: List[CaseResult],
     summary_path: Optional[str],
+    nfs_log_dir: Optional[Path] = None,
 ) -> None:
     out_dir.mkdir(parents=True, exist_ok=True)
     counts = {"PASS": 0, "FAIL": 0, "SKIPPED": 0, "PREEMPTED": 0}
@@ -408,6 +460,8 @@ def write_outputs(
         f"- **Counts**: PASS={counts['PASS']} | FAIL={counts['FAIL']} | SKIPPED={counts['SKIPPED']} | PREEMPTED={counts['PREEMPTED']}",
         f"- **Board Post-Check**: `{meta.get('post_board_state', 'n/a')}`",
     ]
+    if meta.get("nfs_log_dir"):
+        lines.append(f"- **NFS Persistent Logs**: `{meta['nfs_log_dir']}`")
     if meta.get("blocked_reason"):
         lines.append(f"- **BLOCKED Reason**: {meta['blocked_reason']}")
     lines.extend([
@@ -417,15 +471,33 @@ def write_outputs(
     ])
     for r in results:
         note = r.note.replace("|", "\\|")
-        log_part = f"`{os.path.basename(r.log_file)}`" if r.log_file else ""
+        log_ref = r.nfs_log_file or (os.path.basename(r.log_file) if r.log_file else "")
+        log_part = f"`{log_ref}`" if log_ref else ""
         detail = " — ".join(x for x in (note, log_part) if x)
         lines.append(
             f"| `{r.name}` | {r.group} | {r.mode} | **{STATUS_ICONS.get(r.status, r.status)}** | "
             f"{r.duration_sec:.1f}s | {r.cycles or '-'} | {r.instr or '-'} | {r.ipc or '-'} | {detail or '-'} |"
         )
+    failed_cases = [r for r in results if r.status == "FAIL"]
+    if failed_cases:
+        lines.extend(["", "### Failure Details", ""])
+        for r in failed_cases:
+            log_ref = r.nfs_log_file or r.log_file or "n/a"
+            lines.append(f"- **`{r.name}`**: {r.note or 'FAIL'} | log: `{log_ref}`")
+            tail_text = extract_failure_tail(r.nfs_log_file or r.log_file, max_lines=30, max_bytes=4096)
+            if tail_text:
+                lines.extend([
+                    f"<details><summary>Last lines of <code>{r.name}</code></summary>",
+                    "",
+                    "```text",
+                    tail_text,
+                    "```",
+                    "</details>",
+                ])
     lines.append("")
     md = "\n".join(lines) + "\n"
     (out_dir / "summary.md").write_text(md, encoding="utf-8")
+    sync_outputs_to_nfs(out_dir, nfs_log_dir)
     if summary_path:
         with open(summary_path, "a", encoding="utf-8") as fh:
             fh.write(md)
@@ -462,8 +534,27 @@ class BoardRunner:
         self.out_dir = Path(args.out_dir)
         self.logs_dir = self.out_dir / "logs"
         self.logs_dir.mkdir(parents=True, exist_ok=True)
+        self.nfs_log_dir: Optional[Path] = None
+        if args.nfs_log_root and not args.dry_run:
+            self.nfs_log_dir = Path(args.nfs_log_root) / args.design / self.run_id
         self.results: List[CaseResult] = []
         self.meta: dict = {}
+
+    def persist_case_logs(self, res: CaseResult) -> None:
+        if self.nfs_log_dir is None or not res.log_file:
+            return
+        src_log = Path(res.log_file)
+        dst_logs = self.nfs_log_dir / "logs"
+        try:
+            if src_log.is_file():
+                dst_log = dst_logs / src_log.name
+                copy_file_atomic(src_log, dst_log)
+                res.nfs_log_file = str(dst_log)
+            relay_src = src_log.with_suffix(".relay.log")
+            if relay_src.is_file():
+                copy_file_atomic(relay_src, dst_logs / relay_src.name)
+        except OSError as exc:
+            print(f"WARN: failed to persist logs for {res.name} to {dst_logs}: {exc}", flush=True)
 
     def ssh(self, cmd: str, timeout: int = 120, check: bool = True) -> subprocess.CompletedProcess:
         full = ["ssh", *self.ssh_opts, self.remote_host, cmd]
@@ -916,9 +1007,19 @@ exit $rc
             "env_scripts_sha": "",
             "overall_status": "RUNNING",
             "post_board_state": "pending",
+            "nfs_log_dir": str(self.nfs_log_dir) if self.nfs_log_dir else "",
         }
+        if self.nfs_log_dir is not None:
+            try:
+                (self.nfs_log_dir / "logs").mkdir(parents=True, exist_ok=True)
+                prune_old_run_dirs(self.nfs_log_dir.parent, self.args.keep_run_logs, self.run_id)
+                print(f"INFO: persisting per-case logs to {self.nfs_log_dir}", flush=True)
+            except OSError as exc:
+                print(f"WARN: failed to init NFS log dir {self.nfs_log_dir}: {exc}", flush=True)
+                self.nfs_log_dir = None
+                self.meta["nfs_log_dir"] = ""
         # Immediately replace any prior workspace outputs before touching hardware.
-        write_outputs(self.out_dir, self.meta, self.results, None)
+        write_outputs(self.out_dir, self.meta, self.results, None, self.nfs_log_dir)
 
         if self.args.dry_run:
             for c in cases:
@@ -1005,11 +1106,19 @@ exit $rc
                     self.remote_make("uvhs_reset_cpu", bundle_id, timeout=60)
                 print(f"=== [{idx + 1}/{len(cases)}] {spec.name} (mode={spec.mode}, enabled={spec.enabled}) ===", flush=True)
                 res = self.run_case(spec, nfs_bundle, listen_ip)
+                self.persist_case_logs(res)
                 self.results.append(res)
                 print(f"--- {spec.name}: {res.status} ({res.duration_sec:.1f}s) {res.note}", flush=True)
+                if res.status == "FAIL":
+                    log_ref = res.nfs_log_file or res.log_file
+                    print(f"::group::FAIL tail: {spec.name} ({log_ref})", flush=True)
+                    tail_text = extract_failure_tail(res.log_file, max_lines=60)
+                    if tail_text:
+                        print(tail_text, flush=True)
+                    print("::endgroup::", flush=True)
                 # Flush partial results after each case so even a SIGKILL leaves state!
                 self.meta["overall_status"] = "RUNNING"
-                write_outputs(self.out_dir, self.meta, self.results, None)
+                write_outputs(self.out_dir, self.meta, self.results, None, self.nfs_log_dir)
 
                 if res.status == "PREEMPTED":
                     for rem in cases[idx + 1:]:
@@ -1047,7 +1156,7 @@ exit $rc
                     self.results.append(CaseResult(rem.name, rem.group, rem.mode, "PREEMPTED", note=f"preempted by {exc.sig_name}"))
             self.meta["overall_status"] = "PREEMPTED"
             self.meta["post_board_state"] = "releasing (preempted)"
-            write_outputs(self.out_dir, self.meta, self.results, None)
+            write_outputs(self.out_dir, self.meta, self.results, None, self.nfs_log_dir)
         except Exception as exc:
             self.meta["overall_status"] = "ERROR"
             self.meta["blocked_reason"] = str(exc)
@@ -1063,7 +1172,7 @@ exit $rc
                         self.results.append(CaseResult(rem.name, rem.group, rem.mode, "PREEMPTED", note=f"preempted by {self.preempted_sig}"))
                 self.meta["overall_status"] = "PREEMPTED"
                 self.meta["post_board_state"] = "releasing (preempted)"
-                write_outputs(self.out_dir, self.meta, self.results, None)
+                write_outputs(self.out_dir, self.meta, self.results, None, self.nfs_log_dir)
             if self.active_proc is not None:
                 try:
                     os.killpg(self.active_proc.pid, signal.SIGINT)
@@ -1100,7 +1209,7 @@ exit $rc
                 except Exception:
                     pass
             if self.meta.get("overall_status") == "ERROR":
-                write_outputs(self.out_dir, self.meta, self.results, self.args.summary_file)
+                write_outputs(self.out_dir, self.meta, self.results, self.args.summary_file, self.nfs_log_dir)
 
         fail_cnt = sum(1 for r in self.results if r.status == "FAIL")
         preempt_cnt = sum(1 for r in self.results if r.status == "PREEMPTED")
@@ -1116,7 +1225,7 @@ exit $rc
             self.meta["overall_status"] = "PASS"
             exit_code = 0
 
-        write_outputs(self.out_dir, self.meta, self.results, self.args.summary_file)
+        write_outputs(self.out_dir, self.meta, self.results, self.args.summary_file, self.nfs_log_dir)
         print(
             f"UVHS_CI_RUN_DONE status={self.meta['overall_status']} fail={fail_cnt} "
             f"preempted={preempt_cnt} post={self.meta['post_board_state']}",
@@ -1138,6 +1247,10 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     p.add_argument("--remote-host", default="hejian-1902")
     p.add_argument("--remote-root", default="/rd_scratch/uvhs-ci")
     p.add_argument("--nfs-bundle-root", default="/nfs/home/youkunlin/uvhs-ci/bundles")
+    p.add_argument("--nfs-log-root", default="/nfs/home/youkunlin/uvhs-ci/run-logs",
+                   help="Persistent NFS dir for per-case logs and rolling results (empty disables)")
+    p.add_argument("--keep-run-logs", type=int, default=20,
+                   help="Number of recent run directories to retain per design under --nfs-log-root")
     p.add_argument("--env-scripts-dir", default=default_env)
     p.add_argument("--relay-bin", default="/regr_backup/xuyinan/bin/fpga-gbus-relay")
     p.add_argument("--relay-env-script", default="/regr_backup/xuyinan/env_uvhs2.sh")
