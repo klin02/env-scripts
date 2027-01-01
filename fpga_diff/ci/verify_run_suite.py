@@ -405,6 +405,53 @@ uvhs-ethusb  B0.F2  B0.F2  on  link down       false  0000
             data = json.loads((Path(__file__).resolve().parent / wf_name).read_text(encoding="utf-8"))
             self.assertEqual(data.get("sparse_h2c"), "auto")
 
+    def test_transport_error_retry_and_classification(self):
+        spec = run_suite.CaseSpec(
+            name="spec06-471_omnetpp",
+            image="/tmp/img.gz",
+            mode="diff",
+            group="pool",
+            accept_exceed=True,
+        )
+        # Verify XDMA sparse H2C connection reset and handshake errors classify cleanly.
+        for msg in (
+            "[fpga-host] XDMA sparse H2C write failed: Connection reset by peer",
+            "[fpga-host] XDMA H2C write failed: Connection reset by peer",
+            "ERROR: unexpected stream handshake",
+        ):
+            st, note = run_suite.classify_case_output(spec, 255, msg, False)
+            self.assertEqual(st, "FAIL")
+            self.assertEqual(note, "Relay/GBus transport error")
+
+        # Verify single retry after hard recovery succeeds and tags retried=1.
+        attempts = []
+        recovers = []
+
+        def run_once_recover():
+            attempts.append(1)
+            if len(attempts) == 1:
+                return run_suite.CaseResult(spec.name, spec.group, spec.mode, "FAIL", duration_sec=141.4, note="Relay/GBus transport error")
+            return run_suite.CaseResult(spec.name, spec.group, spec.mode, "PASS", duration_sec=82.0, note="EXCEEDING INSTR LIMIT (accepted)")
+
+        res = run_suite.run_case_with_transport_retry(run_once_recover, lambda: recovers.append(1), spec, max_retries=1)
+        self.assertEqual(len(attempts), 2)
+        self.assertEqual(len(recovers), 1)
+        self.assertEqual(res.status, "PASS")
+        self.assertIn("retried=1", res.note)
+
+        # Verify non-transport DiffTest MISMATCH is NOT retried.
+        mm_attempts = []
+        mm_recovers = []
+        res_mm = run_suite.run_case_with_transport_retry(
+            lambda: (mm_attempts.append(1) or run_suite.CaseResult(spec.name, spec.group, spec.mode, "FAIL", note="DiffTest MISMATCH")),
+            lambda: mm_recovers.append(1),
+            spec,
+            max_retries=1,
+        )
+        self.assertEqual(len(mm_attempts), 1)
+        self.assertEqual(len(mm_recovers), 0)
+        self.assertEqual(res_mm.status, "FAIL")
+
 
 if __name__ == "__main__":
     unittest.main()

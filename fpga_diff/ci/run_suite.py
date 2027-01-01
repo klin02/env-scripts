@@ -543,6 +543,32 @@ def parse_perf_metrics(text: str) -> Tuple[str, str, str]:
     return cycles, instr, ipc
 
 
+def is_transport_error_result(res: CaseResult) -> bool:
+    return res.status == "FAIL" and "Relay/GBus transport error" in (res.note or "")
+
+
+def run_case_with_transport_retry(
+    run_once,
+    recover_hard,
+    spec: CaseSpec,
+    max_retries: int = 1,
+) -> CaseResult:
+    """Run a case and retry once after hard recovery on transient Relay/GBus transport errors."""
+    res = run_once()
+    for retry_idx in range(max_retries):
+        if not is_transport_error_result(res):
+            break
+        print(
+            f"WARN: {spec.name} hit {res.note}; running hard recovery and retrying ({retry_idx + 1}/{max_retries})",
+            flush=True,
+        )
+        recover_hard()
+        res = run_once()
+        tag = f"retried={retry_idx + 1}"
+        res.note = f"{res.note}; {tag}" if res.note else tag
+    return res
+
+
 def classify_case_output(spec: CaseSpec, rc: int, text: str, timed_out: bool) -> Tuple[str, str]:
     if timed_out:
         return "FAIL", f"TIMEOUT after {spec.timeout_sec}s"
@@ -1549,7 +1575,15 @@ exit $rc
                     flush=True,
                 )
                 try:
-                    res = self.run_case(spec, nfs_bundle, listen_ip)
+                    def _recover_transport() -> None:
+                        self.recover_after_fail(bundle_id, hard_recover=True)
+
+                    res = run_case_with_transport_retry(
+                        lambda: self.run_case(spec, nfs_bundle, listen_ip),
+                        _recover_transport,
+                        spec,
+                        max_retries=1,
+                    )
                     self.persist_case_logs(res)
                     if res.status == "FAIL":
                         print("--- tail of raw log (last 60 lines) ---", flush=True)
