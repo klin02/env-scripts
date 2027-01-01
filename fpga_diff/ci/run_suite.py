@@ -16,6 +16,7 @@ import argparse
 import datetime as dt
 import json
 import os
+import queue
 import random
 import re
 import shlex
@@ -24,11 +25,14 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
+import urllib.error
+import urllib.request
 import xml.etree.ElementTree as ET
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 
 ALLOWED_SLOTS = {"b0.f2", "b0.f3"}
@@ -38,11 +42,246 @@ SLOT_DEFAULT_CLOCKS = {
     "b0.f2": "18 19 20 21",
 }
 STATUS_ICONS = {
-    "PASS": "PASS",
-    "FAIL": "FAIL",
-    "SKIPPED": "SKIPPED",
-    "PREEMPTED": "PREEMPTED",
+    "PENDING": "⬜ PENDING",
+    "RUNNING": "⏳ RUNNING",
+    "PASS": "✅ PASS",
+    "FAIL": "❌ FAIL",
+    "SKIPPED": "⏭️ SKIPPED",
+    "PREEMPTED": "🛑 PREEMPTED",
 }
+KEY_LINE_RE = re.compile(
+    r"HIT GOOD TRAP|HIT BAD TRAP|HIT CRITICAL ERROR|MISMATCH|RefFork|Kernel panic|"
+    r"\bERROR\b|\bFATAL\b|Simulation speed|H2C|Sparse H2C|\bSPEC\b|elapsed|"
+    r"EXCEEDING INSTR LIMIT",
+    re.IGNORECASE,
+)
+
+
+class StreamConsoleThrottler:
+    """Filter live child output for GitHub Web UI while keeping raw logs lossless."""
+
+    def __init__(
+        self,
+        emit_fn: Callable[[str], None],
+        log_path: str = "",
+        head_lines: int = 200,
+        max_lines: int = 600,
+        heartbeat_sec: float = 60.0,
+        max_heartbeats: int = 120,
+    ):
+        self.emit_fn = emit_fn
+        self.log_path = log_path
+        self.head_lines = max(0, int(head_lines))
+        self.max_lines = max(1, int(max_lines))
+        self.heartbeat_sec = max(0.05, float(heartbeat_sec))
+        self.max_heartbeats = max(0, int(max_heartbeats))
+        self.raw_lines = 0
+        self.emitted_lines = 0
+        self.suppressed_lines = 0
+        self.heartbeats_emitted = 0
+        self.capped_notified = False
+        self.last_non_empty = ""
+        self.last_output_mono = time.monotonic()
+
+    def _emit(self, text: str, count_against_cap: bool = True, now: Optional[float] = None) -> None:
+        self.emit_fn(text)
+        if count_against_cap:
+            self.emitted_lines += 1
+        self.last_output_mono = time.monotonic() if now is None else now
+
+    def feed(self, line: str, now: Optional[float] = None) -> bool:
+        clean = line.rstrip("\r\n")
+        self.raw_lines += 1
+        if clean.strip():
+            self.last_non_empty = clean.strip()
+        if self.emitted_lines < self.max_lines:
+            if self.raw_lines <= self.head_lines or KEY_LINE_RE.search(clean):
+                self._emit(clean, count_against_cap=True, now=now)
+                return True
+            self.suppressed_lines += 1
+            return False
+        self.suppressed_lines += 1
+        if not self.capped_notified:
+            self.capped_notified = True
+            ref = f"; full raw log saved to {self.log_path}" if self.log_path else ""
+            self._emit(f"... [console output capped at {self.max_lines} lines{ref}] ...", count_against_cap=False, now=now)
+        return False
+
+    def maybe_heartbeat(self, elapsed_sec: float, now: Optional[float] = None) -> bool:
+        cur = time.monotonic() if now is None else now
+        if self.heartbeats_emitted >= self.max_heartbeats:
+            return False
+        if cur - self.last_output_mono < self.heartbeat_sec:
+            return False
+        self.heartbeats_emitted += 1
+        snippet = self.last_non_empty[:160] if self.last_non_empty else "<waiting for output>"
+        self._emit(
+            f"[heartbeat {elapsed_sec:.0f}s | {self.raw_lines} raw lines | suppressed={self.suppressed_lines}] last: {snippet}",
+            count_against_cap=False,
+            now=cur,
+        )
+        return True
+
+
+class GitHubCheckRunUpdater:
+    """Fail-soft GitHub Check Run creator/updater using Python stdlib only."""
+
+    def __init__(
+        self,
+        name: str,
+        repo: str,
+        head_sha: str,
+        token: str,
+        api_url: str = "https://api.github.com",
+        timeout_sec: float = 10.0,
+        http_fn: Optional[Callable[[str, str, dict, dict], Tuple[int, dict]]] = None,
+    ):
+        self.name = name.strip()
+        self.repo = repo.strip()
+        self.head_sha = head_sha.strip()
+        self.token = token.strip()
+        self.api_url = api_url.rstrip("/")
+        self.timeout_sec = timeout_sec
+        self.http_fn = http_fn or self._default_http
+        self.check_run_id: Optional[int] = None
+        self.disabled = not (self.name and self.repo and self.head_sha and self.token)
+        self._warned = False
+
+    def _default_http(self, method: str, url: str, headers: dict, payload: dict) -> Tuple[int, dict]:
+        data = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout_sec) as resp:
+                raw = resp.read().decode("utf-8", errors="replace")
+                return resp.status, json.loads(raw) if raw.strip() else {}
+        except urllib.error.HTTPError as exc:
+            body = exc.read().decode("utf-8", errors="replace")[:300]
+            return exc.code, {"message": body}
+
+    def _headers(self) -> dict:
+        return {
+            "Authorization": f"Bearer {self.token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "Content-Type": "application/json",
+            "User-Agent": "uvhs-ci-run-suite",
+        }
+
+    def _disable(self, reason: str) -> None:
+        self.disabled = True
+        if not self._warned:
+            self._warned = True
+            print(f"WARN: GitHub Check Run disabled ({reason}); continuing board regression", flush=True)
+
+    @staticmethod
+    def _clamp_summary(summary_md: str, limit: int = 60000) -> str:
+        if len(summary_md) <= limit:
+            return summary_md
+        return summary_md[:limit] + "\n\n...(truncated for GitHub Check Run limit)...\n"
+
+    def start(self, title: str, summary_md: str) -> bool:
+        if self.disabled:
+            return False
+        url = f"{self.api_url}/repos/{self.repo}/check-runs"
+        payload = {
+            "name": self.name,
+            "head_sha": self.head_sha,
+            "status": "in_progress",
+            "started_at": utc_now_iso(),
+            "output": {
+                "title": title[:255],
+                "summary": self._clamp_summary(summary_md),
+            },
+        }
+        try:
+            code, resp = self.http_fn("POST", url, self._headers(), payload)
+            if 200 <= code < 300 and isinstance(resp, dict) and resp.get("id") is not None:
+                self.check_run_id = int(resp["id"])
+                print(f"INFO: GitHub Check Run created: '{self.name}' (id={self.check_run_id})", flush=True)
+                return True
+            self._disable(f"POST HTTP {code}: {resp.get('message', '')}")
+            return False
+        except Exception as exc:
+            self._disable(f"POST failed: {exc}")
+            return False
+
+    def update(self, title: str, summary_md: str) -> bool:
+        if self.disabled or self.check_run_id is None:
+            return False
+        url = f"{self.api_url}/repos/{self.repo}/check-runs/{self.check_run_id}"
+        payload = {
+            "status": "in_progress",
+            "output": {
+                "title": title[:255],
+                "summary": self._clamp_summary(summary_md),
+            },
+        }
+        try:
+            code, resp = self.http_fn("PATCH", url, self._headers(), payload)
+            if 200 <= code < 300:
+                return True
+            self._disable(f"PATCH HTTP {code}: {resp.get('message', '')}")
+            return False
+        except Exception as exc:
+            self._disable(f"PATCH failed: {exc}")
+            return False
+
+    def complete(self, conclusion: str, title: str, summary_md: str) -> bool:
+        if self.disabled or self.check_run_id is None:
+            return False
+        url = f"{self.api_url}/repos/{self.repo}/check-runs/{self.check_run_id}"
+        payload = {
+            "status": "completed",
+            "completed_at": utc_now_iso(),
+            "conclusion": conclusion,
+            "output": {
+                "title": title[:255],
+                "summary": self._clamp_summary(summary_md),
+            },
+        }
+        try:
+            code, resp = self.http_fn("PATCH", url, self._headers(), payload)
+            if 200 <= code < 300:
+                return True
+            self._disable(f"final PATCH HTTP {code}: {resp.get('message', '')}")
+            return False
+        except Exception as exc:
+            self._disable(f"final PATCH failed: {exc}")
+            return False
+
+
+def format_status_badge(status: str) -> str:
+    return STATUS_ICONS.get(status, status)
+
+
+def parse_sparse_h2c_setting(raw) -> str:
+    if isinstance(raw, bool):
+        return "on" if raw else "off"
+    if raw is None or str(raw).strip() == "":
+        return "auto"
+    norm = str(raw).strip().lower()
+    if norm in ("auto", "on", "off"):
+        return norm
+    if norm in ("1", "true", "yes"):
+        return "on"
+    if norm in ("0", "false", "no"):
+        return "off"
+    raise ValueError(f"Invalid --sparse-h2c mode '{raw}' (expected auto|on|off)")
+
+
+def probe_fpga_host_sparse_h2c(fpga_host_path: str) -> bool:
+    """Return True if fpga-host binary advertises --sparse-h2c in --help."""
+    try:
+        proc = subprocess.run(
+            [fpga_host_path, "--help"],
+            text=True,
+            capture_output=True,
+            timeout=10,
+            check=False,
+        )
+        return "--sparse-h2c" in (proc.stdout + "\n" + proc.stderr)
+    except Exception:
+        return False
 
 
 @dataclass
@@ -411,62 +650,31 @@ def sync_outputs_to_nfs(out_dir: Path, nfs_log_dir: Optional[Path]) -> None:
                 print(f"WARN: failed to sync {name} to {nfs_log_dir}: {exc}", flush=True)
 
 
-def write_outputs(
-    out_dir: Path,
-    meta: dict,
-    results: List[CaseResult],
-    summary_path: Optional[str],
-    nfs_log_dir: Optional[Path] = None,
-) -> None:
-    out_dir.mkdir(parents=True, exist_ok=True)
-    counts = {"PASS": 0, "FAIL": 0, "SKIPPED": 0, "PREEMPTED": 0}
+def render_summary_markdown(meta: dict, results: List[CaseResult]) -> str:
+    counts = {"PASS": 0, "FAIL": 0, "SKIPPED": 0, "PREEMPTED": 0, "RUNNING": 0, "PENDING": 0}
     for r in results:
         counts[r.status] = counts.get(r.status, 0) + 1
-
-    payload = {
-        "meta": meta,
-        "counts": counts,
-        "results": [asdict(r) for r in results],
-    }
-    res_tmp = out_dir / "results.json.tmp"
-    res_tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-    res_tmp.replace(out_dir / "results.json")
-
-    # JUnit XML: SKIPPED and PREEMPTED emit <skipped/> so reporters never treat them as FAIL.
-    suite_el = ET.Element(
-        "testsuite",
-        name=f"uvhs-{meta.get('design', 'nutshell')}-{meta.get('board_slot', 'b0.f3')}",
-        tests=str(len(results)),
-        failures=str(counts["FAIL"]),
-        skipped=str(counts["SKIPPED"] + counts["PREEMPTED"]),
-        time=f"{sum(r.duration_sec for r in results):.2f}",
-    )
-    for r in results:
-        tc = ET.SubElement(
-            suite_el,
-            "testcase",
-            classname=f"uvhs.{meta.get('design', 'nutshell')}.{r.group}",
-            name=r.name,
-            time=f"{r.duration_sec:.2f}",
-        )
-        if r.status == "FAIL":
-            fail = ET.SubElement(tc, "failure", message=r.note or "FAIL")
-            fail.text = f"rc={r.rc} log={r.log_file}\n{r.note}"
-        elif r.status in ("SKIPPED", "PREEMPTED"):
-            ET.SubElement(tc, "skipped", message=f"{r.status}: {r.note}")
-    tree = ET.ElementTree(suite_el)
-    junit_tmp = out_dir / "junit.xml.tmp"
-    tree.write(junit_tmp, encoding="utf-8", xml_declaration=True)
-    junit_tmp.replace(out_dir / "junit.xml")
+    count_parts = [
+        f"PASS={counts['PASS']}",
+        f"FAIL={counts['FAIL']}",
+        f"SKIPPED={counts['SKIPPED']}",
+        f"PREEMPTED={counts['PREEMPTED']}",
+    ]
+    if counts["RUNNING"]:
+        count_parts.append(f"RUNNING={counts['RUNNING']}")
+    if counts["PENDING"]:
+        count_parts.append(f"PENDING={counts['PENDING']}")
 
     lines = [
         f"## UVHS Board Regression ({meta.get('design', 'nutshell')}) — `{meta.get('overall_status', 'UNKNOWN')}`",
         "",
         f"- **Bundle**: `{meta.get('bundle_id', '')}` (design `{meta.get('design_sha', '')[:12]}`, env-scripts `{meta.get('env_scripts_sha', '')[:12]}`)",
         f"- **Board Slot**: `{meta.get('board_slot', '')}` | **Runner Host**: `{meta.get('host', '')}` | **Seed**: `{meta.get('seed', '')}` | **Run ID**: `{meta.get('run_id', '')}`",
-        f"- **Counts**: PASS={counts['PASS']} | FAIL={counts['FAIL']} | SKIPPED={counts['SKIPPED']} | PREEMPTED={counts['PREEMPTED']}",
+        f"- **Counts**: {' | '.join(count_parts)}",
         f"- **Board Post-Check**: `{meta.get('post_board_state', 'n/a')}`",
     ]
+    if meta.get("sparse_h2c_status"):
+        lines.append(f"- **Sparse H2C**: `{meta['sparse_h2c_status']}`")
     if meta.get("nfs_log_dir"):
         lines.append(f"- **NFS Persistent Logs**: `{meta['nfs_log_dir']}`")
     if meta.get("blocked_reason"):
@@ -481,9 +689,10 @@ def write_outputs(
         log_ref = r.nfs_log_file or (os.path.basename(r.log_file) if r.log_file else "")
         log_part = f"`{log_ref}`" if log_ref else ""
         detail = " — ".join(x for x in (note, log_part) if x)
+        dur_str = f"{r.duration_sec:.1f}s" if r.status not in ("PENDING", "RUNNING") or r.duration_sec > 0 else "-"
         lines.append(
-            f"| `{r.name}` | {r.group} | {r.mode} | **{STATUS_ICONS.get(r.status, r.status)}** | "
-            f"{r.duration_sec:.1f}s | {r.cycles or '-'} | {r.instr or '-'} | {r.ipc or '-'} | {detail or '-'} |"
+            f"| `{r.name}` | {r.group} | {r.mode} | **{format_status_badge(r.status)}** | "
+            f"{dur_str} | {r.cycles or '-'} | {r.instr or '-'} | {r.ipc or '-'} | {detail or '-'} |"
         )
     failed_cases = [r for r in results if r.status == "FAIL"]
     if failed_cases:
@@ -502,12 +711,65 @@ def write_outputs(
                     "</details>",
                 ])
     lines.append("")
-    md = "\n".join(lines) + "\n"
+    return "\n".join(lines) + "\n"
+
+
+def write_outputs(
+    out_dir: Path,
+    meta: dict,
+    results: List[CaseResult],
+    summary_path: Optional[str],
+    nfs_log_dir: Optional[Path] = None,
+) -> str:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    counts = {"PASS": 0, "FAIL": 0, "SKIPPED": 0, "PREEMPTED": 0}
+    for r in results:
+        counts[r.status] = counts.get(r.status, 0) + 1
+
+    payload = {
+        "meta": meta,
+        "counts": counts,
+        "results": [asdict(r) for r in results],
+    }
+    res_tmp = out_dir / "results.json.tmp"
+    res_tmp.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    res_tmp.replace(out_dir / "results.json")
+
+    # JUnit XML: SKIPPED and PREEMPTED emit <skipped/> so reporters never treat them as FAIL.
+    junit_results = [r for r in results if r.status not in ("PENDING", "RUNNING")]
+    suite_el = ET.Element(
+        "testsuite",
+        name=f"uvhs-{meta.get('design', 'nutshell')}-{meta.get('board_slot', 'b0.f3')}",
+        tests=str(len(junit_results)),
+        failures=str(counts["FAIL"]),
+        skipped=str(counts["SKIPPED"] + counts["PREEMPTED"]),
+        time=f"{sum(r.duration_sec for r in junit_results):.2f}",
+    )
+    for r in junit_results:
+        tc = ET.SubElement(
+            suite_el,
+            "testcase",
+            classname=f"uvhs.{meta.get('design', 'nutshell')}.{r.group}",
+            name=r.name,
+            time=f"{r.duration_sec:.2f}",
+        )
+        if r.status == "FAIL":
+            fail = ET.SubElement(tc, "failure", message=r.note or "FAIL")
+            fail.text = f"rc={r.rc} log={r.log_file}\n{r.note}"
+        elif r.status in ("SKIPPED", "PREEMPTED"):
+            ET.SubElement(tc, "skipped", message=f"{r.status}: {r.note}")
+    tree = ET.ElementTree(suite_el)
+    junit_tmp = out_dir / "junit.xml.tmp"
+    tree.write(junit_tmp, encoding="utf-8", xml_declaration=True)
+    junit_tmp.replace(out_dir / "junit.xml")
+
+    md = render_summary_markdown(meta, results)
     (out_dir / "summary.md").write_text(md, encoding="utf-8")
     sync_outputs_to_nfs(out_dir, nfs_log_dir)
     if summary_path:
         with open(summary_path, "a", encoding="utf-8") as fh:
             fh.write(md)
+    return md
 
 
 class BoardRunner:
@@ -542,10 +804,13 @@ class BoardRunner:
         self.logs_dir = self.out_dir / "logs"
         self.logs_dir.mkdir(parents=True, exist_ok=True)
         self.nfs_log_dir: Optional[Path] = None
-        if args.nfs_log_root and not args.dry_run:
+        if args.nfs_log_root and not args.dry_run and not args.plan_only:
             self.nfs_log_dir = Path(args.nfs_log_root) / args.design / self.run_id
         self.results: List[CaseResult] = []
         self.meta: dict = {}
+        self.sparse_h2c_mode = "auto"
+        self.fpga_host_supports_sparse: Optional[bool] = None
+        self.check_updater: Optional[GitHubCheckRunUpdater] = None
 
     def persist_case_logs(self, res: CaseResult) -> None:
         if self.nfs_log_dir is None or not res.log_file:
@@ -818,6 +1083,11 @@ fi
         fpga_cmd = [fpga_host, "-i", spec.image, "--ram-size", spec.ram_size]
         if self.bootrom_bin and self.pass_flash_to_host:
             fpga_cmd.extend(["-F", self.bootrom_bin])
+        if self.fpga_host_supports_sparse:
+            if self.sparse_h2c_mode in ("auto", "on"):
+                fpga_cmd.append("--sparse-h2c")
+            elif self.sparse_h2c_mode == "off":
+                fpga_cmd.append("--no-sparse-h2c")
         fpga_cmd.extend(self.suite_host_args)
         if spec.mode == "no-diff":
             fpga_cmd.append("--no-diff")
@@ -878,27 +1148,93 @@ exit $rc
         t0 = time.monotonic()
         timed_out = False
         rc: Optional[int] = None
-        output_text = ""
+        throttler = StreamConsoleThrottler(
+            emit_fn=lambda msg: print(msg, flush=True),
+            log_path=str(log_path),
+            head_lines=self.args.console_head_lines,
+            max_lines=self.args.console_max_lines,
+            heartbeat_sec=self.args.heartbeat_sec,
+        )
 
         with open(log_path, "w", encoding="utf-8", errors="replace") as log_fh:
             self.active_proc = subprocess.Popen(
                 ["bash", "-c", bash_script],
-                stdout=log_fh,
+                stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
                 start_new_session=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
+                bufsize=1,
             )
-            try:
-                rc = self.active_proc.wait(timeout=spec.timeout_sec)
-            except subprocess.TimeoutExpired:
-                timed_out = True
+            line_q: "queue.Queue[Optional[str]]" = queue.Queue()
+
+            def _reader_loop(stream) -> None:
                 try:
-                    os.killpg(self.active_proc.pid, signal.SIGINT)
-                    self.active_proc.wait(timeout=15)
-                except subprocess.TimeoutExpired:
-                    os.killpg(self.active_proc.pid, signal.SIGKILL)
-                    self.active_proc.wait(timeout=5)
+                    for raw_line in iter(stream.readline, ""):
+                        line_q.put(raw_line)
+                except Exception:
+                    pass
+                finally:
+                    try:
+                        stream.close()
+                    except Exception:
+                        pass
+                    line_q.put(None)
+
+            reader_t = threading.Thread(target=_reader_loop, args=(self.active_proc.stdout,), daemon=True)
+            reader_t.start()
+            deadline = t0 + spec.timeout_sec
+            stream_eof = False
+            try:
+                while True:
+                    if not stream_eof:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            timed_out = True
+                            break
+                        wait_s = min(remaining, max(0.05, min(self.args.heartbeat_sec, 1.0)))
+                        try:
+                            item = line_q.get(timeout=wait_s)
+                        except queue.Empty:
+                            throttler.maybe_heartbeat(time.monotonic() - t0)
+                            if self.active_proc.poll() is not None and not reader_t.is_alive():
+                                stream_eof = True
+                            continue
+                        if item is None:
+                            stream_eof = True
+                        else:
+                            log_fh.write(item)
+                            log_fh.flush()
+                            throttler.feed(item)
+                            continue
+                    if self.active_proc.poll() is not None:
+                        break
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        timed_out = True
+                        break
+                    throttler.maybe_heartbeat(time.monotonic() - t0)
+                    time.sleep(min(0.1, remaining))
+
+                if timed_out:
+                    try:
+                        os.killpg(self.active_proc.pid, signal.SIGINT)
+                        self.active_proc.wait(timeout=15)
+                    except subprocess.TimeoutExpired:
+                        os.killpg(self.active_proc.pid, signal.SIGKILL)
+                        self.active_proc.wait(timeout=5)
                 rc = self.active_proc.returncode
+                reader_t.join(timeout=2.0)
+                while True:
+                    try:
+                        leftover = line_q.get_nowait()
+                    except queue.Empty:
+                        break
+                    if leftover is not None:
+                        log_fh.write(leftover)
+                        log_fh.flush()
+                        throttler.feed(leftover)
             except PreemptSignal as exc:
                 self.preempted_sig = exc.sig_name
                 try:
@@ -978,6 +1314,10 @@ exit $rc
         self.hard_recover_on_fail = bool(suite.get("hard_recover_on_fail", False))
         self.reset_between_cases = bool(suite.get("reset_between_cases", False))
         self.suite_host_args = list(suite.get("host_args", []))
+        if self.args.sparse_h2c is not None:
+            self.sparse_h2c_mode = self.args.sparse_h2c
+        else:
+            self.sparse_h2c_mode = parse_sparse_h2c_setting(suite.get("sparse_h2c", "auto"))
 
         # Register signal handlers for preemption.
         def _handle_sig(signum, _frame):
@@ -1000,6 +1340,16 @@ exit $rc
             inject_skip=self.args.inject_skip_case,
         )
 
+        def _init_planned_results(case_list: List[CaseSpec]) -> List[CaseResult]:
+            planned: List[CaseResult] = []
+            for c in case_list:
+                if not c.enabled:
+                    planned.append(CaseResult(c.name, c.group, c.mode, "SKIPPED", note=c.skip_reason or "enabled=false"))
+                else:
+                    planned.append(CaseResult(c.name, c.group, c.mode, "PENDING"))
+            return planned
+
+        self.results = _init_planned_results(cases)
         self.meta = {
             "design": self.args.design,
             "repo": self.repo,
@@ -1012,10 +1362,52 @@ exit $rc
             "bundle_id": self.args.bundle_id,
             "design_sha": "",
             "env_scripts_sha": "",
-            "overall_status": "RUNNING",
-            "post_board_state": "pending",
+            "overall_status": "PLANNED" if self.args.plan_only else "RUNNING",
+            "post_board_state": "planned" if self.args.plan_only else "pending",
+            "sparse_h2c_status": f"mode={self.sparse_h2c_mode} (pending probe)",
             "nfs_log_dir": str(self.nfs_log_dir) if self.nfs_log_dir else "",
         }
+
+        if self.args.plan_only:
+            enabled_cnt = sum(1 for c in cases if c.enabled)
+            skipped_cnt = len(cases) - enabled_cnt
+            plan_payload = {
+                "meta": self.meta,
+                "seed": seed,
+                "total": len(cases),
+                "enabled": enabled_cnt,
+                "skipped": skipped_cnt,
+                "cases": [asdict(c) for c in cases],
+            }
+            self.out_dir.mkdir(parents=True, exist_ok=True)
+            plan_path = Path(self.args.plan_out) if self.args.plan_out else (self.out_dir / "plan.json")
+            plan_path.parent.mkdir(parents=True, exist_ok=True)
+            plan_path.write_text(json.dumps(plan_payload, indent=2) + "\n", encoding="utf-8")
+            write_outputs(self.out_dir, self.meta, self.results, self.args.summary_file, None)
+            print(
+                f"UVHS_CI_PLAN_DONE total={len(cases)} enabled={enabled_cnt} skipped={skipped_cnt} "
+                f"seed={seed} plan={plan_path}",
+                flush=True,
+            )
+            return 0
+
+        if not self.args.dry_run and not self.args.no_github_check:
+            check_name = self.args.github_check_name.strip()
+            auto_gh = os.environ.get("GITHUB_ACTIONS", "").lower() == "true"
+            if not check_name and auto_gh:
+                check_name = f"UVHS Live Board [{self.args.design} / {self.board_slot}]"
+            gh_token = self.args.github_token or os.environ.get("GITHUB_TOKEN", "")
+            gh_sha = self.args.github_sha or os.environ.get("GITHUB_SHA", "")
+            gh_api = self.args.github_api_url or os.environ.get("GITHUB_API_URL", "https://api.github.com")
+            if check_name and gh_token and gh_sha and self.repo and "/" in self.repo:
+                self.check_updater = GitHubCheckRunUpdater(
+                    name=check_name,
+                    repo=self.repo,
+                    head_sha=gh_sha,
+                    token=gh_token,
+                    api_url=gh_api,
+                )
+
         if self.nfs_log_dir is not None:
             try:
                 (self.nfs_log_dir / "logs").mkdir(parents=True, exist_ok=True)
@@ -1025,10 +1417,20 @@ exit $rc
                 print(f"WARN: failed to init NFS log dir {self.nfs_log_dir}: {exc}", flush=True)
                 self.nfs_log_dir = None
                 self.meta["nfs_log_dir"] = ""
+
+        def _check_title(status_label: str) -> str:
+            done_cnt = sum(1 for r in self.results if r.status in ("PASS", "FAIL", "SKIPPED", "PREEMPTED"))
+            pass_cnt = sum(1 for r in self.results if r.status == "PASS")
+            fail_cnt = sum(1 for r in self.results if r.status == "FAIL")
+            return f"{status_label}: {done_cnt}/{len(self.results)} (PASS={pass_cnt}, FAIL={fail_cnt})"
+
         # Immediately replace any prior workspace outputs before touching hardware.
-        write_outputs(self.out_dir, self.meta, self.results, None, self.nfs_log_dir)
+        init_md = write_outputs(self.out_dir, self.meta, self.results, None, self.nfs_log_dir)
+        if self.check_updater is not None:
+            self.check_updater.start(_check_title("RUNNING"), init_md)
 
         if self.args.dry_run:
+            self.results = []
             for c in cases:
                 if not c.enabled:
                     self.results.append(CaseResult(c.name, c.group, c.mode, "SKIPPED", note=c.skip_reason or "enabled=false"))
@@ -1039,6 +1441,7 @@ exit $rc
             fail_cnt = sum(1 for r in self.results if r.status == "FAIL")
             self.meta["overall_status"] = "FAIL" if fail_cnt else "PASS"
             self.meta["post_board_state"] = "dry-run"
+            self.meta["sparse_h2c_status"] = f"mode={self.sparse_h2c_mode} (dry-run)"
             write_outputs(self.out_dir, self.meta, self.results, self.args.summary_file)
             return 1 if fail_cnt else 0
 
@@ -1049,6 +1452,16 @@ exit $rc
             self.meta["bundle_id"] = bundle_id
             self.meta["design_sha"] = manifest.get("design_sha", "")
             self.meta["env_scripts_sha"] = manifest.get("env_scripts_sha", "")
+            fpga_host_bin = str(nfs_bundle / "fpga-host")
+            self.fpga_host_supports_sparse = probe_fpga_host_sparse_h2c(fpga_host_bin)
+            if self.fpga_host_supports_sparse:
+                if self.sparse_h2c_mode in ("auto", "on"):
+                    self.meta["sparse_h2c_status"] = f"mode={self.sparse_h2c_mode} (enabled; HW caps auto-guarded)"
+                else:
+                    self.meta["sparse_h2c_status"] = "mode=off (forced legacy linear H2C)"
+            else:
+                self.meta["sparse_h2c_status"] = f"mode={self.sparse_h2c_mode} (fpga-host lacks --sparse-h2c; legacy linear H2C)"
+                print(f"INFO: {self.meta['sparse_h2c_status']}", flush=True)
             if not self.args.seed:
                 self.meta["seed"] = f"{dt.datetime.now(dt.timezone.utc).strftime('%Y%m%d')}-{manifest.get('design_sha', 'latest')[:7]}"
                 if not only:
@@ -1061,6 +1474,7 @@ exit $rc
                         inject_fail=self.args.inject_fail_case,
                         inject_skip=self.args.inject_skip_case,
                     )
+                    self.results = _init_planned_results(cases)
 
             print(f"INFO: sync runtime scripts to {self.remote_host}:{self.remote_scripts_dir}", flush=True)
             self.sync_runtime_scripts()
@@ -1078,7 +1492,9 @@ exit $rc
                 self.meta["overall_status"] = "BLOCKED"
                 self.meta["blocked_reason"] = reason
                 self.meta["post_board_state"] = "untouched (blocked)"
-                write_outputs(self.out_dir, self.meta, self.results, self.args.summary_file)
+                md = write_outputs(self.out_dir, self.meta, self.results, self.args.summary_file)
+                if self.check_updater is not None:
+                    self.check_updater.complete("failure", _check_title("BLOCKED"), md)
                 return 3
             if action == "reclaim":
                 old_rw = lock_data["runtime_work"]
@@ -1089,7 +1505,9 @@ exit $rc
                     msg = f"failed to return {self.board_slot} to link down false after reclaiming CI lock"
                     self.meta["overall_status"] = "BLOCKED"
                     self.meta["blocked_reason"] = msg
-                    write_outputs(self.out_dir, self.meta, self.results, self.args.summary_file)
+                    md = write_outputs(self.out_dir, self.meta, self.results, self.args.summary_file)
+                    if self.check_updater is not None:
+                        self.check_updater.complete("failure", _check_title("BLOCKED"), md)
                     return 3
 
             self.write_lock(bundle_id)
@@ -1105,31 +1523,58 @@ exit $rc
             need_reset = False
             for idx, spec in enumerate(cases):
                 if self.preempted_sig:
-                    for rem in cases[idx:]:
-                        self.results.append(CaseResult(rem.name, rem.group, rem.mode, "PREEMPTED", note=f"preempted by {self.preempted_sig}"))
+                    for rem_idx in range(idx, len(cases)):
+                        rem = cases[rem_idx]
+                        self.results[rem_idx] = CaseResult(rem.name, rem.group, rem.mode, "PREEMPTED", note=f"preempted by {self.preempted_sig}")
                     break
-                if need_reset and self.reset_between_cases and spec.enabled:
+                if not spec.enabled:
+                    res = CaseResult(spec.name, spec.group, spec.mode, "SKIPPED", note=spec.skip_reason or "enabled=false")
+                    self.results[idx] = res
+                    print(f"[{idx + 1}/{len(cases)}] {format_status_badge(res.status)} {spec.name} — {res.note}", flush=True)
+                    md = write_outputs(self.out_dir, self.meta, self.results, None, self.nfs_log_dir)
+                    if self.check_updater is not None:
+                        self.check_updater.update(_check_title("RUNNING"), md)
+                    continue
+                if need_reset and self.reset_between_cases:
                     print(f"INFO: resetting CPU (SW5) before {spec.name}", flush=True)
                     self.remote_make("uvhs_reset_cpu", bundle_id, timeout=60)
-                print(f"=== [{idx + 1}/{len(cases)}] {spec.name} (mode={spec.mode}, enabled={spec.enabled}) ===", flush=True)
-                res = self.run_case(spec, nfs_bundle, listen_ip)
-                self.persist_case_logs(res)
-                self.results.append(res)
-                print(f"--- {spec.name}: {res.status} ({res.duration_sec:.1f}s) {res.note}", flush=True)
-                if res.status == "FAIL":
-                    log_ref = res.nfs_log_file or res.log_file
-                    print(f"::group::FAIL tail: {spec.name} ({log_ref})", flush=True)
-                    tail_text = extract_failure_tail(res.log_file, max_lines=60)
-                    if tail_text:
-                        print(tail_text, flush=True)
+
+                self.results[idx] = CaseResult(spec.name, spec.group, spec.mode, "RUNNING", note="executing on board")
+                md_start = write_outputs(self.out_dir, self.meta, self.results, None, self.nfs_log_dir)
+                if self.check_updater is not None:
+                    self.check_updater.update(_check_title(f"RUNNING {spec.name}"), md_start)
+
+                print(
+                    f"::group::[{idx + 1}/{len(cases)}] {spec.name} ({spec.group}, {spec.mode}, {spec.ram_size})",
+                    flush=True,
+                )
+                try:
+                    res = self.run_case(spec, nfs_bundle, listen_ip)
+                    self.persist_case_logs(res)
+                    if res.status == "FAIL":
+                        print("--- tail of raw log (last 60 lines) ---", flush=True)
+                        tail_text = extract_failure_tail(res.log_file, max_lines=60)
+                        if tail_text:
+                            print(tail_text, flush=True)
+                finally:
                     print("::endgroup::", flush=True)
+
+                self.results[idx] = res
+                summary_line = f"[{idx + 1}/{len(cases)}] {format_status_badge(res.status)} {spec.name} ({res.duration_sec:.1f}s)"
+                if res.note:
+                    summary_line += f" — {res.note}"
+                print(summary_line, flush=True)
+
                 # Flush partial results after each case so even a SIGKILL leaves state!
                 self.meta["overall_status"] = "RUNNING"
-                write_outputs(self.out_dir, self.meta, self.results, None, self.nfs_log_dir)
+                md_done = write_outputs(self.out_dir, self.meta, self.results, None, self.nfs_log_dir)
+                if self.check_updater is not None:
+                    self.check_updater.update(_check_title("RUNNING"), md_done)
 
                 if res.status == "PREEMPTED":
-                    for rem in cases[idx + 1:]:
-                        self.results.append(CaseResult(rem.name, rem.group, rem.mode, "PREEMPTED", note=f"preempted by {self.preempted_sig}"))
+                    for rem_idx in range(idx + 1, len(cases)):
+                        rem = cases[rem_idx]
+                        self.results[rem_idx] = CaseResult(rem.name, rem.group, rem.mode, "PREEMPTED", note=f"preempted by {self.preempted_sig}")
                     break
                 if res.status == "FAIL" and idx + 1 < len(cases):
                     has_more_runnable = any(c.enabled for c in cases[idx + 1:])
@@ -1145,8 +1590,9 @@ exit $rc
                             need_reset = False
                         except PreemptSignal as exc:
                             self.preempted_sig = exc.sig_name
-                            for rem in cases[idx + 1:]:
-                                self.results.append(CaseResult(rem.name, rem.group, rem.mode, "PREEMPTED", note=f"preempted by {exc.sig_name}"))
+                            for rem_idx in range(idx + 1, len(cases)):
+                                rem = cases[rem_idx]
+                                self.results[rem_idx] = CaseResult(rem.name, rem.group, rem.mode, "PREEMPTED", note=f"preempted by {exc.sig_name}")
                             break
                         except Exception as rec_err:
                             print(f"WARN: recovery failed ({rec_err}), attempting hard recovery", flush=True)
@@ -1157,10 +1603,9 @@ exit $rc
 
         except PreemptSignal as exc:
             self.preempted_sig = exc.sig_name
-            seen = {r.name for r in self.results}
-            for rem in cases:
-                if rem.name not in seen:
-                    self.results.append(CaseResult(rem.name, rem.group, rem.mode, "PREEMPTED", note=f"preempted by {exc.sig_name}"))
+            for rem_idx, rem in enumerate(cases):
+                if self.results[rem_idx].status in ("PENDING", "RUNNING"):
+                    self.results[rem_idx] = CaseResult(rem.name, rem.group, rem.mode, "PREEMPTED", note=f"preempted by {exc.sig_name}")
             self.meta["overall_status"] = "PREEMPTED"
             self.meta["post_board_state"] = "releasing (preempted)"
             write_outputs(self.out_dir, self.meta, self.results, None, self.nfs_log_dir)
@@ -1173,10 +1618,9 @@ exit $rc
             signal.signal(signal.SIGINT, signal.SIG_IGN)
             signal.signal(signal.SIGTERM, signal.SIG_IGN)
             if self.preempted_sig:
-                seen = {r.name for r in self.results}
-                for rem in cases:
-                    if rem.name not in seen:
-                        self.results.append(CaseResult(rem.name, rem.group, rem.mode, "PREEMPTED", note=f"preempted by {self.preempted_sig}"))
+                for rem_idx, rem in enumerate(cases):
+                    if self.results[rem_idx].status in ("PENDING", "RUNNING"):
+                        self.results[rem_idx] = CaseResult(rem.name, rem.group, rem.mode, "PREEMPTED", note=f"preempted by {self.preempted_sig}")
                 self.meta["overall_status"] = "PREEMPTED"
                 self.meta["post_board_state"] = "releasing (preempted)"
                 write_outputs(self.out_dir, self.meta, self.results, None, self.nfs_log_dir)
@@ -1216,23 +1660,31 @@ exit $rc
                 except Exception:
                     pass
             if self.meta.get("overall_status") == "ERROR":
-                write_outputs(self.out_dir, self.meta, self.results, self.args.summary_file, self.nfs_log_dir)
+                err_md = write_outputs(self.out_dir, self.meta, self.results, self.args.summary_file, self.nfs_log_dir)
+                if self.check_updater is not None:
+                    self.check_updater.complete("failure", _check_title("ERROR"), err_md)
 
         fail_cnt = sum(1 for r in self.results if r.status == "FAIL")
         preempt_cnt = sum(1 for r in self.results if r.status == "PREEMPTED")
         if self.preempted_sig or (preempt_cnt > 0 and fail_cnt == 0):
             self.meta["overall_status"] = "PREEMPTED"
+            conclusion = "cancelled"
             exit_code = 0
         elif fail_cnt > 0:
             self.meta["overall_status"] = "FAIL"
+            conclusion = "failure"
             exit_code = 1
         elif self.meta.get("overall_status") == "BLOCKED":
+            conclusion = "failure"
             exit_code = 3
         else:
             self.meta["overall_status"] = "PASS"
+            conclusion = "success"
             exit_code = 0
 
-        write_outputs(self.out_dir, self.meta, self.results, self.args.summary_file, self.nfs_log_dir)
+        final_md = write_outputs(self.out_dir, self.meta, self.results, self.args.summary_file, self.nfs_log_dir)
+        if self.check_updater is not None:
+            self.check_updater.complete(conclusion, _check_title(self.meta["overall_status"]), final_md)
         print(
             f"UVHS_CI_RUN_DONE status={self.meta['overall_status']} fail={fail_cnt} "
             f"preempted={preempt_cnt} post={self.meta['post_board_state']}",
@@ -1276,6 +1728,23 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     p.add_argument("--inject-skip-case", action="store_true")
     p.add_argument("--out-dir", default="./ci-results")
     p.add_argument("--summary-file", default=os.environ.get("GITHUB_STEP_SUMMARY", ""))
+    p.add_argument("--plan-only", action="store_true",
+                   help="Resolve suite cases, write plan.json and PENDING summary table, and exit 0")
+    p.add_argument("--plan-out", default="", help="Optional explicit path for --plan-only JSON output")
+    p.add_argument("--sparse-h2c", type=parse_sparse_h2c_setting, default=None,
+                   help="Sparse H2C mode: auto (default/suite), on, or off (auto-guarded by fpga-host --help)")
+    p.add_argument("--github-check-name", default="",
+                   help="GitHub Check Run name to POST/PATCH live per case (auto in GHA when GITHUB_TOKEN is set)")
+    p.add_argument("--github-token", default="", help="Optional override for GITHUB_TOKEN")
+    p.add_argument("--github-sha", default="", help="Optional override for GITHUB_SHA")
+    p.add_argument("--github-api-url", default="", help="Optional override for GITHUB_API_URL")
+    p.add_argument("--no-github-check", action="store_true", help="Disable live GitHub Check Run updates")
+    p.add_argument("--console-head-lines", type=int,
+                   default=int(os.environ.get("UVHS_CI_CONSOLE_HEAD_LINES", "200")))
+    p.add_argument("--console-max-lines", type=int,
+                   default=int(os.environ.get("UVHS_CI_CONSOLE_MAX_LINES", "600")))
+    p.add_argument("--heartbeat-sec", type=float,
+                   default=float(os.environ.get("UVHS_CI_HEARTBEAT_SEC", "60")))
     p.add_argument("--dry-run", action="store_true")
     return p.parse_args(argv)
 

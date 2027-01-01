@@ -273,6 +273,138 @@ uvhs-ethusb  B0.F2  B0.F2  on  link down       false  0000
             self.assertGreaterEqual(data["counts"]["PASS"], 2)
             self.assertGreaterEqual(data["counts"]["SKIPPED"], 1)
 
+    def test_plan_only_writes_pending_table_and_json(self):
+        import time
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td)
+            summary = out / "summary.md"
+            plan_path = out / "plan.json"
+            t0 = time.monotonic()
+            args = run_suite.parse_args([
+                "--plan-only", "--design", "xs-v2", "--board-slot", "b0.f3",
+                "--repo", "klin02/XiangShan", "--sample-count", "2", "--seed", "fixed-seed",
+                "--out-dir", str(out), "--plan-out", str(plan_path), "--summary-file", str(summary),
+            ])
+            rc = run_suite.BoardRunner(args).run()
+            elapsed = time.monotonic() - t0
+            self.assertEqual(rc, 0)
+            self.assertLess(elapsed, 2.0)
+            self.assertTrue(plan_path.is_file())
+            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+            self.assertEqual(plan["seed"], "fixed-seed")
+            self.assertEqual(plan["total"], plan["enabled"] + plan["skipped"])
+            self.assertGreaterEqual(plan["enabled"], 4)  # 2 smoke + 2 sampled
+            self.assertGreaterEqual(plan["skipped"], 1)
+            md = summary.read_text(encoding="utf-8")
+            self.assertIn("PLANNED", md)
+            self.assertIn("PENDING", md)
+            self.assertIn("SKIPPED", md)
+
+    def test_stream_console_throttler_head_key_heartbeat_cap(self):
+        emitted = []
+        th = run_suite.StreamConsoleThrottler(
+            emit_fn=emitted.append,
+            log_path="/tmp/raw.log",
+            head_lines=5,
+            max_lines=8,
+            heartbeat_sec=60.0,
+        )
+        # First 5 lines emitted verbatim (head)
+        for i in range(1, 6):
+            self.assertTrue(th.feed(f"boot line {i}\n", now=10.0 + i))
+        # Ordinary noisy lines suppressed
+        self.assertFalse(th.feed("noisy progress line 6\n", now=20.0))
+        self.assertFalse(th.feed("noisy progress line 7\n", now=25.0))
+        # Key marker emitted immediately even past head_lines
+        self.assertTrue(th.feed("[fpga-host] Sparse H2C: wire=84MB\n", now=30.0))
+        # Quiet period < 60s -> no heartbeat
+        self.assertFalse(th.maybe_heartbeat(elapsed_sec=50.0, now=80.0))
+        # Quiet period >= 60s -> heartbeat emitted with latest line
+        self.assertTrue(th.maybe_heartbeat(elapsed_sec=90.0, now=91.0))
+        self.assertIn("heartbeat", emitted[-1])
+        self.assertIn("Sparse H2C", emitted[-1])
+        # Fill remaining cap (2 slots left: 5 head + 1 key = 6 emitted)
+        self.assertTrue(th.feed("HIT GOOD TRAP\n", now=92.0))
+        self.assertTrue(th.feed("Simulation speed: 20 MHz\n", now=93.0))
+        # Next key line hits hard cap and emits single notice
+        self.assertFalse(th.feed("ERROR something extra\n", now=94.0))
+        self.assertFalse(th.feed("ERROR second extra\n", now=95.0))
+        cap_msgs = [m for m in emitted if "console output capped at 8 lines" in m]
+        self.assertEqual(len(cap_msgs), 1)
+        self.assertEqual(th.emitted_lines, 8)
+        self.assertEqual(th.raw_lines, 12)
+        self.assertEqual(th.suppressed_lines, 4)
+
+    def test_github_check_run_lifecycle_and_fail_soft(self):
+        calls = []
+
+        def mock_http(method, url, headers, payload):
+            calls.append((method, url, headers.get("Authorization"), payload))
+            if method == "POST":
+                return 201, {"id": 4242}
+            return 200, {"id": 4242}
+
+        updater = run_suite.GitHubCheckRunUpdater(
+            name="UVHS Live Board [xs-v2 / b0.f3]",
+            repo="klin02/XiangShan",
+            head_sha="deadbeef" * 5,
+            token="ghs_test",
+            http_fn=mock_http,
+        )
+        self.assertTrue(updater.start("RUNNING: 0/2", "initial table"))
+        self.assertTrue(updater.update("RUNNING am-hello: 0/2", "case 1 running"))
+        self.assertTrue(updater.update("RUNNING: 1/2", "case 1 pass"))
+        self.assertTrue(updater.complete("success", "PASS: 2/2", "final table"))
+        self.assertEqual([c[0] for c in calls], ["POST", "PATCH", "PATCH", "PATCH"])
+        self.assertTrue(calls[0][1].endswith("/repos/klin02/XiangShan/check-runs"))
+        self.assertEqual(calls[0][3]["status"], "in_progress")
+        self.assertTrue(calls[1][1].endswith("/check-runs/4242"))
+        self.assertEqual(calls[3][3]["status"], "completed")
+        self.assertEqual(calls[3][3]["conclusion"], "success")
+
+        # Fail-soft on HTTP 403 (missing checks:write)
+        def deny_http(method, url, headers, payload):
+            return 403, {"message": "Resource not accessible by integration"}
+
+        denied = run_suite.GitHubCheckRunUpdater(
+            name="test", repo="o/r", head_sha="a" * 40, token="t", http_fn=deny_http
+        )
+        self.assertFalse(denied.start("t", "s"))
+        self.assertTrue(denied.disabled)
+        self.assertFalse(denied.update("t", "s"))
+        self.assertFalse(denied.complete("success", "t", "s"))
+
+        # Fail-soft on network exception
+        def boom_http(method, url, headers, payload):
+            raise RuntimeError("connection reset")
+
+        boom = run_suite.GitHubCheckRunUpdater(
+            name="test", repo="o/r", head_sha="a" * 40, token="t", http_fn=boom_http
+        )
+        self.assertFalse(boom.start("t", "s"))
+        self.assertTrue(boom.disabled)
+
+    def test_sparse_h2c_host_probe_and_suite_config(self):
+        import stat
+        with tempfile.TemporaryDirectory() as td:
+            old_bin = Path(td) / "old-fpga-host"
+            old_bin.write_text("#!/bin/sh\necho 'Usage: fpga-host --ram-size'\n", encoding="utf-8")
+            old_bin.chmod(old_bin.stat().st_mode | stat.S_IXUSR)
+            new_bin = Path(td) / "new-fpga-host"
+            new_bin.write_text("#!/bin/sh\necho 'Usage: fpga-host --sparse-h2c --no-sparse-h2c'\n", encoding="utf-8")
+            new_bin.chmod(new_bin.stat().st_mode | stat.S_IXUSR)
+            self.assertFalse(run_suite.probe_fpga_host_sparse_h2c(str(old_bin)))
+            self.assertTrue(run_suite.probe_fpga_host_sparse_h2c(str(new_bin)))
+            self.assertEqual(run_suite.parse_sparse_h2c_setting("auto"), "auto")
+            self.assertEqual(run_suite.parse_sparse_h2c_setting(True), "on")
+            self.assertEqual(run_suite.parse_sparse_h2c_setting(False), "off")
+            with self.assertRaises(ValueError):
+                run_suite.parse_sparse_h2c_setting("maybe")
+
+        for wf_name in ("workloads-xs-v2.json", "workloads-xs-v3.json"):
+            data = json.loads((Path(__file__).resolve().parent / wf_name).read_text(encoding="utf-8"))
+            self.assertEqual(data.get("sparse_h2c"), "auto")
+
 
 if __name__ == "__main__":
     unittest.main()

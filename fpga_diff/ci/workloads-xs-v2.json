@@ -9,6 +9,7 @@
   "pass_flash_to_host": true,
   "hard_recover_on_fail": true,
   "reset_between_cases": true,
+  "sparse_h2c": "auto",
   "host_args": [
     "--seed=1234",
     "--cpu-axi-delay=0"

@@ -1,0 +1,113 @@
+# Reference workflow template for UVHS VP1902 board regression with:
+#   - 2-step live progress (Step 1: instant PENDING summary table, Step 2: Check Run PATCH per case)
+#   - Per-task collapsible ::group:: live serial console
+#   - Auto-guarded --sparse-h2c (safe on legacy fpga-host binaries and legacy bitstreams)
+#
+# Copy or adapt into design repos (XiangShan ci/uvhs-v2 & ci/uvhs-v3, NutShell, BOOM).
+name: UVHS Board Regression
+
+on:
+  workflow_dispatch:
+    inputs:
+      design:
+        description: Design key (xs-v2, xs-v3, nutshell, boom)
+        required: true
+        default: xs-v2
+      board_slot:
+        description: Target VP1902 slot (b0.f3 or b0.f2)
+        required: true
+        default: b0.f3
+      bundle_id:
+        description: Built bundle ID (or latest)
+        required: true
+        default: latest
+      sample_count:
+        description: Pool sample count ('all'/0 for full enabled suite, >0 for random sample, 'none' for smoke only)
+        required: false
+        default: "all"
+      seed:
+        description: Reproducible sampling seed (empty auto-generates per run)
+        required: false
+        default: ""
+      sparse_h2c:
+        description: Sparse H2C mode (auto, on, off)
+        required: false
+        default: auto
+
+permissions:
+  contents: read
+  checks: write
+
+concurrency:
+  group: uvhs-run-${{ inputs.design }}-${{ inputs.board_slot }}
+  cancel-in-progress: true
+
+jobs:
+  uvhs-board-run:
+    runs-on: [self-hosted, uvhs-run]
+    timeout-minutes: 360
+    steps:
+      - name: Resolve run parameters
+        id: params
+        shell: bash
+        run: |
+          SEED="${{ inputs.seed }}"
+          if [[ -z "$SEED" ]]; then
+            SEED="$(date -u +%Y%m%d)-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          fi
+          echo "seed=$SEED" >> "$GITHUB_OUTPUT"
+          echo "run_id=gha-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
+          echo "env_scripts_dir=/nfs/home/youkunlin/workspace/env-scripts" >> "$GITHUB_OUTPUT"
+
+      - name: Plan board regression suite
+        shell: bash
+        run: |
+          python3 "${{ steps.params.outputs.env_scripts_dir }}/fpga_diff/ci/run_suite.py" \
+            --plan-only \
+            --suite "${{ steps.params.outputs.env_scripts_dir }}/fpga_diff/ci/workloads-${{ inputs.design }}.json" \
+            --design "${{ inputs.design }}" \
+            --board-slot "${{ inputs.board_slot }}" \
+            --bundle-id "${{ inputs.bundle_id }}" \
+            --sample-count "${{ inputs.sample_count }}" \
+            --seed "${{ steps.params.outputs.seed }}" \
+            --run-id "${{ steps.params.outputs.run_id }}" \
+            --sparse-h2c "${{ inputs.sparse_h2c }}" \
+            --out-dir ./ci-results \
+            --summary-file "$GITHUB_STEP_SUMMARY"
+
+      - name: Run UVHS board regression suite
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          python3 "${{ steps.params.outputs.env_scripts_dir }}/fpga_diff/ci/run_suite.py" \
+            --suite "${{ steps.params.outputs.env_scripts_dir }}/fpga_diff/ci/workloads-${{ inputs.design }}.json" \
+            --design "${{ inputs.design }}" \
+            --board-slot "${{ inputs.board_slot }}" \
+            --bundle-id "${{ inputs.bundle_id }}" \
+            --sample-count "${{ inputs.sample_count }}" \
+            --seed "${{ steps.params.outputs.seed }}" \
+            --run-id "${{ steps.params.outputs.run_id }}" \
+            --sparse-h2c "${{ inputs.sparse_h2c }}" \
+            --github-check-name "UVHS Live Board [${{ inputs.design }} / ${{ inputs.board_slot }}]" \
+            --out-dir ./ci-results \
+            --summary-file "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload regression logs and reports
+        id: upload
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: uvhs-results-${{ inputs.design }}-${{ inputs.board_slot }}-${{ github.run_id }}
+          path: ./ci-results
+          retention-days: 14
+
+      - name: Link downloadable artifact in Summary
+        if: always() && steps.upload.outputs.artifact-url != ''
+        shell: bash
+        run: |
+          {
+            echo ""
+            echo "### Artifacts"
+            echo "- [Download \`uvhs-results-${{ inputs.design }}-${{ inputs.board_slot }}-${{ github.run_id }}\`](${{ steps.upload.outputs.artifact-url }})"
+          } >> "$GITHUB_STEP_SUMMARY"
