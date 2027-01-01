@@ -140,6 +140,14 @@ uvhs-ethusb  B0.F2  B0.F2  on  link down       false  0000
         st, note = run_suite.classify_case_output(spec, 0, "Hit GOOD TRAP\n", False)
         self.assertEqual(st, "PASS")
         self.assertEqual(note, "")
+        self.assertEqual(
+            run_suite.classify_case_output(spec, 134, "relay control lock: Input/output error\n", False),
+            ("FAIL", "Relay/GBus transport error"),
+        )
+        self.assertEqual(
+            run_suite.classify_case_output(spec, 1, "RefForkLocalFailure Generation=0\n", False),
+            ("FAIL", "RefFork failure"),
+        )
 
     def test_four_state_outputs_and_skip_not_error(self):
         with tempfile.TemporaryDirectory() as td:

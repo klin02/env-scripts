@@ -311,8 +311,14 @@ def classify_case_output(spec: CaseSpec, rc: int, text: str, timed_out: bool) ->
         return "FAIL", "FAILED at pc"
     if re.search(r"\bSTUCK\b", text):
         return "FAIL", "CPU STUCK"
-    if re.search(r"ERROR:\s*(?:FPGA relay|relay daemon|C2H hardware)", text, re.IGNORECASE):
+    if re.search(
+        r"ERROR:\s*(?:FPGA relay|relay daemon|C2H hardware)|relay (?:control lock|finish_stream lock)|unexpected stream handshake|Input/output error",
+        text,
+        re.IGNORECASE,
+    ):
         return "FAIL", "Relay/GBus transport error"
+    if re.search(r"RefForkLocalFailure|REF trusted checkpoint failed", text):
+        return "FAIL", "RefFork failure"
     pass_hit = bool(re.search(spec.pass_regex, text, re.IGNORECASE))
     if rc == 0 and pass_hit:
         return "PASS", ""
@@ -441,6 +447,12 @@ class BoardRunner:
         self.remote_scripts_dir = f"{self.env_scripts_home}/scripts/fpga_diff"
         self.prj_name = ""
         self.runtime_work = ""
+        self.bootrom_bin = ""
+        self.flash_instance = ""
+        self.pass_flash_to_host = True
+        self.hard_recover_on_fail = False
+        self.reset_between_cases = False
+        self.suite_host_args: List[str] = []
         self.lock_acquired = False
         self.runtime_started = False
         self.preempted_sig: Optional[str] = None
@@ -578,9 +590,18 @@ fi
         ]
         subprocess.run(cmd, check=True, timeout=180)
 
-    def remote_make(self, target: str, bundle_id: str, timeout: int = 300) -> subprocess.CompletedProcess:
+    def remote_make(
+        self,
+        target: str,
+        bundle_id: str,
+        timeout: int = 300,
+        extra_vars: Optional[Dict[str, str]] = None,
+    ) -> subprocess.CompletedProcess:
         db_path = f"{self.remote_root}/artifacts/{self.args.design}/{bundle_id}/hw.dat"
         scripts_dir = self.remote_scripts_dir
+        extra_str = ""
+        if extra_vars:
+            extra_str = " ".join(f"{k}={shlex.quote(v)}" for k, v in extra_vars.items()) + " "
         cmd = (
             f"source {shlex.quote(self.args.relay_env_script)} >/dev/null 2>&1; "
             f"make -C {shlex.quote(scripts_dir)} {target} "
@@ -591,9 +612,59 @@ fi
             f"UVHS_RUNTIME_TO={shlex.quote(self.board_slot)} "
             f"UVHS_V1_GLOBAL_CLOCKS={shlex.quote(self.global_clocks)} "
             f"UVHS_RUNTIME_DB={shlex.quote(db_path)} "
+            f"{extra_str}"
             f"SUFFIX=ci 2>&1"
         )
         return self.ssh(cmd, timeout=timeout, check=True)
+
+    def stage_and_flash_bootrom(self, bundle_id: str) -> None:
+        if not self.bootrom_bin:
+            return
+        local_path = Path(self.bootrom_bin)
+        if not local_path.is_file():
+            raise RuntimeError(f"Bootrom image not found: {local_path}")
+        remote_bootrom = f"{self.env_scripts_home}/{local_path.name}"
+        ssh_str = "ssh " + " ".join(shlex.quote(x) for x in self.ssh_opts)
+        self.ssh(f"mkdir -p {shlex.quote(self.env_scripts_home)}", timeout=60)
+        subprocess.run(
+            ["rsync", "-az", "-e", ssh_str, str(local_path), f"{self.remote_host}:{remote_bootrom}"],
+            check=True,
+            timeout=120,
+        )
+        uv_log = f"{self.runtime_work}/uv_shell.log"
+        marker = f"generalBus flash full readback passed: {remote_bootrom}"
+        before_cnt = int(
+            (
+                self.ssh(
+                    f"grep -Fc {shlex.quote(marker)} {shlex.quote(uv_log)} 2>/dev/null || true",
+                    timeout=30,
+                    check=False,
+                ).stdout.strip()
+                or "0"
+            )
+        )
+        extra_vars = {"WORKLOAD": remote_bootrom}
+        if self.flash_instance:
+            extra_vars["UVHS_FLASH_INSTANCE"] = self.flash_instance
+        print(
+            f"INFO: flashing bootrom {local_path.name} (instance={self.flash_instance or 'auto'})",
+            flush=True,
+        )
+        self.remote_make("uvhs_write_flash", bundle_id, timeout=120, extra_vars=extra_vars)
+        after_cnt = int(
+            (
+                self.ssh(
+                    f"grep -Fc {shlex.quote(marker)} {shlex.quote(uv_log)} 2>/dev/null || true",
+                    timeout=30,
+                    check=False,
+                ).stdout.strip()
+                or "0"
+            )
+        )
+        if after_cnt <= before_cnt:
+            tail = self.ssh(f"tail -n 40 {shlex.quote(uv_log)} 2>/dev/null || true", timeout=30, check=False).stdout
+            raise RuntimeError(f"Missing flash readback confirmation for {remote_bootrom}\n{tail}")
+        print(f"INFO: flash readback verified for {local_path.name}", flush=True)
 
     def resolve_bundle(self) -> Tuple[str, Path, dict]:
         design_dir = Path(self.args.nfs_bundle_root) / self.args.design
@@ -645,6 +716,9 @@ fi
         host_env_sh = str(Path(self.args.env_scripts_dir) / "fpga_diff" / "tools" / "relay" / "host_env.sh")
 
         fpga_cmd = [fpga_host, "-i", spec.image, "--ram-size", spec.ram_size]
+        if self.bootrom_bin and self.pass_flash_to_host:
+            fpga_cmd.extend(["-F", self.bootrom_bin])
+        fpga_cmd.extend(self.suite_host_args)
         if spec.mode == "no-diff":
             fpga_cmd.append("--no-diff")
         else:
@@ -655,7 +729,7 @@ fi
             fpga_cmd.extend(["--max-cycles", str(spec.max_cycles)])
         fpga_cmd.extend(spec.extra_args)
 
-        quoted_fpga = " ".join(shlex.quote(x) for x in fpga_cmd)
+        quoted_fpga = "stdbuf -o0 -e0 " + " ".join(shlex.quote(x) for x in fpga_cmd)
         # Note: forward INT/TERM to fpga-host child so relay trap always cleans up!
         bash_script = f"""
 set -uo pipefail
@@ -781,11 +855,12 @@ exit $rc
 
     def recover_after_fail(self, bundle_id: str, hard_recover: bool) -> None:
         if hard_recover:
-            print("INFO: hard recovery (uvhs_runtime_stop + uvhs_write_bitstream)...", flush=True)
+            print("INFO: hard recovery (uvhs_runtime_stop + uvhs_write_bitstream + bootrom flash)...", flush=True)
             self.stop_runtime_work(self.runtime_work, timeout=60)
             self.runtime_started = False
             self.remote_make("uvhs_write_bitstream", bundle_id, timeout=300)
             self.runtime_started = True
+            self.stage_and_flash_bootrom(bundle_id)
             self.remote_make("uvhs_runtime_status", bundle_id, timeout=60)
         else:
             print("INFO: soft recovery (uvhs_halt_soc + uvhs_reset_cpu)...", flush=True)
@@ -797,6 +872,12 @@ exit $rc
         self.cpu = suite.get("cpu", self.args.design)
         self.prj_name = f"fpga_uvhs_{self.cpu}-ci"
         self.runtime_work = f"{self.env_scripts_home}/{self.prj_name}/runtime-work"
+        self.bootrom_bin = (self.args.bootrom_bin or str(suite.get("bootrom_bin", ""))).strip()
+        self.flash_instance = (self.args.flash_instance or str(suite.get("flash_instance", ""))).strip()
+        self.pass_flash_to_host = bool(suite.get("pass_flash_to_host", True))
+        self.hard_recover_on_fail = bool(suite.get("hard_recover_on_fail", False))
+        self.reset_between_cases = bool(suite.get("reset_between_cases", False))
+        self.suite_host_args = list(suite.get("host_args", []))
 
         # Register signal handlers for preemption.
         def _handle_sig(signum, _frame):
@@ -905,16 +986,21 @@ exit $rc
             print(f"INFO: programming {bundle_id} onto {self.board_slot}", flush=True)
             self.remote_make("uvhs_write_bitstream", bundle_id, timeout=300)
             self.runtime_started = True
+            self.stage_and_flash_bootrom(bundle_id)
             self.remote_make("uvhs_runtime_status", bundle_id, timeout=60)
 
             listen_ip = self.args.relay_listen or detect_local_ip(self.remote_host)
             print(f"INFO: running {len(cases)} case(s) via relay listen={listen_ip}", flush=True)
 
+            need_reset = False
             for idx, spec in enumerate(cases):
                 if self.preempted_sig:
                     for rem in cases[idx:]:
                         self.results.append(CaseResult(rem.name, rem.group, rem.mode, "PREEMPTED", note=f"preempted by {self.preempted_sig}"))
                     break
+                if need_reset and self.reset_between_cases and spec.enabled:
+                    print(f"INFO: resetting CPU (SW5) before {spec.name}", flush=True)
+                    self.remote_make("uvhs_reset_cpu", bundle_id, timeout=60)
                 print(f"=== [{idx + 1}/{len(cases)}] {spec.name} (mode={spec.mode}, enabled={spec.enabled}) ===", flush=True)
                 res = self.run_case(spec, nfs_bundle, listen_ip)
                 self.results.append(res)
@@ -930,9 +1016,15 @@ exit $rc
                 if res.status == "FAIL" and idx + 1 < len(cases):
                     has_more_runnable = any(c.enabled for c in cases[idx + 1:])
                     if has_more_runnable:
-                        hard = ("TIMEOUT" in res.note or "STUCK" in res.note or "Relay/GBus" in res.note)
+                        hard = self.hard_recover_on_fail or (
+                            "TIMEOUT" in res.note
+                            or "STUCK" in res.note
+                            or "Relay/GBus" in res.note
+                            or "RefFork" in res.note
+                        )
                         try:
                             self.recover_after_fail(bundle_id, hard_recover=hard)
+                            need_reset = False
                         except PreemptSignal as exc:
                             self.preempted_sig = exc.sig_name
                             for rem in cases[idx + 1:]:
@@ -941,6 +1033,9 @@ exit $rc
                         except Exception as rec_err:
                             print(f"WARN: recovery failed ({rec_err}), attempting hard recovery", flush=True)
                             self.recover_after_fail(bundle_id, hard_recover=True)
+                            need_reset = False
+                elif spec.enabled and res.status == "PASS":
+                    need_reset = True
 
         except PreemptSignal as exc:
             self.preempted_sig = exc.sig_name
@@ -1049,6 +1144,8 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     p.add_argument("--ssh-control-path", default="/tmp/ssh-cm-%u-%r@%h:%p")
     p.add_argument("--run-id", default="")
     p.add_argument("--seed", default="")
+    p.add_argument("--bootrom-bin", default="", help="Optional bootrom binary to flash via uvhs_write_flash and pass as -F")
+    p.add_argument("--flash-instance", default="", help="Optional UVHS_FLASH_INSTANCE override (e.g. 1)")
     p.add_argument("--sample-count", type=parse_sample_count, default=None,
                    help="0 or 'all' runs all enabled pool/SPEC cases; >0 randomly samples N; 'none'/-1 runs smoke only")
     p.add_argument("--only", default="")
