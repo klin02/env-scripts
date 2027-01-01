@@ -58,6 +58,16 @@
       "enabled": true
     },
     {
+      "name": "linux-calculix-user",
+      "image": "/nfs/home/youkunlin/workspace/minjie-playground/ready-to-run/xiangshan-linux-hello-calculix-user/xiangshan-linux-hello-calculix-user.bin",
+      "mode": "diff",
+      "ref_mode": "fork",
+      "timeout_sec": 1200,
+      "ram_size": "2GB",
+      "pass_regex": "HIT GOOD TRAP",
+      "enabled": true
+    },
+    {
       "name": "spec06-400_perlbench",
       "image": "/nfs/home/share/cpts/spec_ref_gcc_14_2_03_20M_1core_stage3/400_perlbench/miao/2034/_2034_0.160567.gz",
       "mode": "diff",
