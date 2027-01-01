@@ -72,6 +72,16 @@ $(error UVHS_RAPIDWRIGHT must be auto, on, or off, got '$(UVHS_RAPIDWRIGHT)')
 endif
 UVHS_BACKEND_SUCCESS_MARKER := $(if $(filter 1,$(UVHS_PNR_GEN_ONLY)),UVHS_PNR_GEN_SUCCESS,UVHS_BACKEND_SUCCESS)
 
+UVHS_ASYNC_SOC ?= 0
+# Default CPU_CLK_IN period (ns): 20 ns (50 MHz) for async-SoC builds and
+# 40 ns (25 MHz) for synchronous builds.
+UVHS_CPU_CLK_PERIOD ?= $(if $(filter 1,$(UVHS_ASYNC_SOC)),20,40)
+# Leave backend async-SoC mode and CPU clock period empty unless the caller
+# explicitly overrode them, so standalone uvhs_backend adopts the values
+# recorded by uvhs_frontend while still rejecting an explicit conflicting override.
+UVHS_EXPLICIT_ASYNC_SOC := $(if $(filter file,$(origin UVHS_ASYNC_SOC)),,$(UVHS_ASYNC_SOC))
+UVHS_EXPLICIT_CPU_CLK_PERIOD := $(if $(filter file,$(origin UVHS_CPU_CLK_PERIOD)),,$(UVHS_CPU_CLK_PERIOD))
+
 UVHS_DDR_RTL_INST := fpga_top_debug.core_def.U_UVHS_UVW_AXI4_TO_DDR4
 UVHS_RUNTIME_LIB_DIR := $(UVHS_WORK_DIR)/.uvhs-runtime-lib
 UVHS_COMPAT_BIN := $(UVHS_WORK_DIR)/.uvhs-compat-bin
@@ -88,6 +98,10 @@ UVHS_FLASH_FPGA ?=
 UVHS_FLASH_INSTANCE ?=
 # Derive clk8_p from the sign-off clk5_p runtime frequency.
 UVHS_TMCLK_CPU_RATIO ?= 50
+# Leave backend/runtime ratio empty unless the caller explicitly overrode it,
+# so standalone uvhs_backend and runtime_server.tcl adopt the ratio recorded by
+# uvhs_frontend in hw.dat while still rejecting an explicit conflicting override.
+UVHS_EXPLICIT_TMCLK_CPU_RATIO := $(if $(filter file,$(origin UVHS_TMCLK_CPU_RATIO)),,$(UVHS_TMCLK_CPU_RATIO))
 
 UVHS_ILA_TIMEOUT ?= 60
 UVHS_ILA_DEPTH ?= 1000000
@@ -107,7 +121,7 @@ UVHS_TOOL_ENV = \
 	UVHS_CPU_FREQ_HZ="$(UVHS_CPU_FREQ_HZ)" \
 	UVHS_RUNTIME_LIB_DIR="$(UVHS_RUNTIME_LIB_DIR)" \
 	UVHS_COMPAT_BIN="$(UVHS_COMPAT_BIN)" \
-	UVHS_TMCLK_CPU_RATIO="$(UVHS_TMCLK_CPU_RATIO)" \
+	UVHS_TMCLK_CPU_RATIO="$(UVHS_EXPLICIT_TMCLK_CPU_RATIO)" \
 	UVHS_FLASH_FPGA="$(UVHS_FLASH_FPGA)" \
 	UVHS_FLASH_INSTANCE="$(UVHS_FLASH_INSTANCE)" \
 	UVSHELL_EXEC_NAME="$(UVHS_RUNTIME_DIR)/uv_shell_exec_compat.sh"
@@ -116,6 +130,9 @@ UVHS_FLOW_ENV = \
 	$(UVHS_TOOL_ENV) \
 	UVHS_FLOW=1 \
 	CPU="$(CPU)" \
+	UVHS_ASYNC_SOC="$(UVHS_ASYNC_SOC)" \
+	UVHS_CPU_CLK_PERIOD="$(UVHS_CPU_CLK_PERIOD)" \
+	UVHS_TMCLK_CPU_RATIO="$(UVHS_TMCLK_CPU_RATIO)" \
 	NO_DIFF="$(NO_DIFF)" \
 	UVHS_VP1902_GLOBAL_CLOCKS="$(UVHS_VP1902_GLOBAL_CLOCKS)" \
 	UVHS_PROBE_TCL="$(UVHS_PROBE_PATH)" \
@@ -159,6 +176,19 @@ uvhs_preflight: check_project_name
 		[[ -n "$(CPU)" ]] || { echo "ERROR: CPU is not set" >&2; exit 1; }; \
 		if [[ "$(UVHS_PLATFORM)" == "VP1902" && "$(NO_DIFF)" != "1" && "$(DIFFTEST_HOSTIF)" == "XDMA" ]]; then \
 			echo "ERROR: UVHS_PLATFORM=VP1902 does not support DIFFTEST_HOSTIF=XDMA; use DIFFTEST_HOSTIF=GBUS or NO_DIFF=1" >&2; exit 1; \
+		fi; \
+		if [[ "$(UVHS_ASYNC_SOC)" != 0 && "$(UVHS_ASYNC_SOC)" != 1 ]]; then \
+			echo "ERROR: UVHS_ASYNC_SOC must be 0 or 1: $(UVHS_ASYNC_SOC)" >&2; exit 1; \
+		fi; \
+		tmclk_ratio="$(UVHS_TMCLK_CPU_RATIO)"; \
+		if ! [[ "$$tmclk_ratio" =~ ^[1-9][0-9]*$$ ]] || ! (( $${#tmclk_ratio} < 10 || ($${#tmclk_ratio} == 10 && 10#$$tmclk_ratio <= 2147483647) )); then \
+			echo "ERROR: UVHS_TMCLK_CPU_RATIO must be an integer in [1, 2147483647], got $$tmclk_ratio" >&2; exit 1; \
+		fi; \
+		if [[ "$(UVHS_ASYNC_SOC)" == 1 && ( "$(UVHS_PLATFORM)" != VU19P || "$(DIFFTEST_HOSTIF)" != XDMA || "$(NO_DIFF)" == 1 ) ]]; then \
+			echo "ERROR: UVHS_ASYNC_SOC=1 requires UVHS_PLATFORM=VU19P, DIFFTEST_HOSTIF=XDMA, and NO_DIFF=0" >&2; exit 1; \
+		fi; \
+		if [[ "$(UVHS_ASYNC_SOC)" == 1 && "$(UVHS_RAPIDWRIGHT)" == on ]]; then \
+			echo "ERROR: UVHS_ASYNC_SOC=1 does not support UVHS_RAPIDWRIGHT=on; use UVHS_RAPIDWRIGHT=off or auto" >&2; exit 1; \
 		fi; \
 		for command in bash python3 gzip ldconfig; do \
 			PATH="$$PATH:/sbin:/usr/sbin" command -v "$$command" >/dev/null || { echo "ERROR: command not found: $$command" >&2; exit 1; }; \
@@ -245,6 +275,8 @@ uvhs_prepare: uvhs_preflight
 
 uvhs_project: uvhs_prepare
 	UVHS_PLATFORM="$(UVHS_PLATFORM)" NO_DIFF="$(NO_DIFF)" DIFFTEST_HOSTIF="$(DIFFTEST_HOSTIF)" \
+		UVHS_ASYNC_SOC="$(UVHS_ASYNC_SOC)" \
+		UVHS_TMCLK_CPU_RATIO="$(UVHS_TMCLK_CPU_RATIO)" \
 		bash "$(UVHS_ROOT_DIR)/tools/update_core_flist.sh" uvhs \
 		"$(CORE_DIR)" "$(UVHS_WORK_DIR)" "$(CPU)" "$(UVHS_FILELIST)" \
 		-- $(RTL_INCLUDE)
@@ -260,7 +292,7 @@ _uvhs_frontend_run:
 		grep -Fxq UVHS_FRONTEND_SUCCESS frontend_run.log'
 
 # Keep frontend and backend serialized even when the caller enables parallel make.
-ifneq ($(or $(filter off,$(UVHS_RAPIDWRIGHT)),$(filter 1,$(UVHS_PNR_GEN_ONLY))),)
+ifneq ($(or $(filter off,$(UVHS_RAPIDWRIGHT)),$(filter 1,$(UVHS_PNR_GEN_ONLY)),$(filter 1,$(UVHS_ASYNC_SOC))),)
 uvhs: uvhs_frontend
 	$(MAKE) uvhs_backend
 else
@@ -287,6 +319,9 @@ uvhs_bitstream:
 uvhs_backend:
 	bash -c 'set -euo pipefail; cd "$(UVHS_WORK_DIR)"; \
 		$(UVHS_FLOW_ENV) \
+		UVHS_ASYNC_SOC="$(UVHS_EXPLICIT_ASYNC_SOC)" \
+		UVHS_CPU_CLK_PERIOD="$(UVHS_EXPLICIT_CPU_CLK_PERIOD)" \
+		UVHS_TMCLK_CPU_RATIO="$(UVHS_EXPLICIT_TMCLK_CPU_RATIO)" \
 		bash "$$UV_ROOT/bin/$(UVHS_SHELL_BIN)" -bypass_vivado_version_check \
 		-s "$(UVHS_COMPILATION_DIR)/backend_run.tcl" < /dev/null |& tee backend_run.log; \
 		grep -Fxq "$(UVHS_BACKEND_SUCCESS_MARKER)" backend_run.log; \
