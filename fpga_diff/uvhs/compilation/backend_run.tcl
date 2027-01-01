@@ -287,9 +287,29 @@ save_runtime_data
 
 set_option compile.resourceUsageLimit 100
 set pnr_strategy [string trim [uvhs::env_or_default UVHS_PNR_STRATEGY auto]]
-# RapidWright signoff expects Strategy_uv_placer_balance_slrs by default.
-if {$pnr_gen_only && $pnr_strategy eq "auto"} { set pnr_strategy balanced }
-uvhs::apply_pnr_strategy $pnr_strategy
+if {$fpga_diff_async_soc eq "1"} {
+    set_option compile.stage.postBitstream [uvhs::path vivado_post_route.tcl]
+}
+if {$fpga_diff_async_soc eq "1" && !$pnr_gen_only && $pnr_strategy in {auto ""}} {
+    set_strategy -strategy {uv_placer_balance_slrs}
+    # High-effort VU19P PnR strategy for 50 MHz async-SoC KMH core closure:
+    # - omit -carry_remap in opt_design so CARRY8 chains in vector ALUs stay intact
+    # - SSI_BalanceSLRs placement + 5-iteration post-place phys_opt (incl. SLR opt)
+    # - AlternateCLBRouting -tns_cleanup + post-route Explore
+    create_strategy -name xs_xsv_balance_5iter -base uv_placer_balance_slrs -force \
+        -opt_strategy " -retarget -propconst -sweep -bufg_opt -shift_register_opt -muxf_remap -merge_equivalent_drivers -hier_fanout_limit 512" \
+        -place_strategy " -directive SSI_BalanceSLRs -timing_summary" \
+        -post_place_phys_strategy Iteration \
+        -post_place_phys_iteration " -directive AggressiveExplore; -slr_crossing_opt; -directive AggressiveFanoutOpt; -directive AlternateReplication; -directive Explore" \
+        -route_strategy " -directive AlternateCLBRouting -tns_cleanup -timing_summary" \
+        -post_route_phys_strategy " -directive Explore"
+    set_strategy -strategy {xs_xsv_balance_5iter} -fpga {b0.f2}
+    puts "INFO: assigned b0.f2 PnR strategy: xs_xsv_balance_5iter"
+} else {
+    # RapidWright signoff expects Strategy_uv_placer_balance_slrs by default.
+    if {$pnr_gen_only && $pnr_strategy eq "auto"} { set pnr_strategy balanced }
+    uvhs::apply_pnr_strategy $pnr_strategy
+}
 set_option compile.stage.preOpt \
     [uvhs::path vivado_pre_opt.tcl]
 
