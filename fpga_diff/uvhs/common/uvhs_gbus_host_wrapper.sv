@@ -124,7 +124,7 @@ module uvhs_gbus_host_wrapper (
   wire [255:0] gbus_sysbus_to_generalbd;
 
   // GeneralBD local address decode (window starts at 0x1000):
-  //   0x0000..0x003c -> XDMAConfigBar (16 registers)
+  //   0x0000..0x00fc -> XDMAConfigBar (64-register window, incl. 0x40 HOST_IO_CAPS)
   //   0x1200..0x1254 -> C2H dual-slot engine
   wire gbus_c2h_cfg_wr_en = gbus_cfg_wr_en && gbus_cfg_wr_in_window &&
       ((gbus_cfg_local_wr_addr == 16'h1204) ||
@@ -135,10 +135,10 @@ module uvhs_gbus_host_wrapper (
       (gbus_cfg_local_rd_addr <= 16'h1254);
   wire gbus_axil_cfg_wr_en = gbus_cfg_wr_en && gbus_cfg_wr_in_window &&
       (gbus_cfg_local_wr_addr[1:0] == 2'b00) &&
-      (gbus_cfg_local_wr_addr <= 16'h003c);
+      (gbus_cfg_local_wr_addr <= 16'h00fc);
   wire gbus_axil_cfg_rd_en = gbus_cfg_rd_en && gbus_cfg_rd_in_window &&
       (gbus_cfg_local_rd_addr[1:0] == 2'b00) &&
-      (gbus_cfg_local_rd_addr <= 16'h003c);
+      (gbus_cfg_local_rd_addr <= 16'h00fc);
 
   uvhs_gbus_c2h_dma #(
       .AXIS_DATA_WIDTH   (`CONFIG_DIFFTEST_HOST_AXIS_WIDTH),

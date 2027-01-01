@@ -557,7 +557,7 @@ def classify_case_output(spec: CaseSpec, rc: int, text: str, timed_out: bool) ->
     if re.search(r"\bSTUCK\b", text):
         return "FAIL", "CPU STUCK"
     if re.search(
-        r"ERROR:\s*(?:FPGA relay|relay daemon|C2H hardware)|relay (?:control lock|finish_stream lock)|unexpected stream handshake|Input/output error",
+        r"ERROR:\s*(?:FPGA relay|relay daemon|C2H hardware)|relay (?:control lock|finish_stream lock)|unexpected stream handshake|Input/output error|XDMA H2C write failed|Connection reset by peer",
         text,
         re.IGNORECASE,
     ):

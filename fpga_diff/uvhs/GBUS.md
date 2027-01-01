@@ -141,7 +141,7 @@ make -C env-scripts/fpga_diff uvhs_halt_soc uvhs_runtime_stop \
 ## 4. C2H Register Map
 
 `uvhs_gbus_host_wrapper` subtracts fixed base `0x1000`: Config BAR maps to
-GeneralBD `0x1000..0x103c`; C2H registers map to `0x2200..0x2254`.
+GeneralBD `0x1000..0x10fc`; C2H registers map to `0x2200..0x2254`.
 
 | Local Offset | GeneralBD Addr | Access | Description |
 | --- | --- | --- | --- |
