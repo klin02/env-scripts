@@ -16,11 +16,12 @@ Environment variables:
   WORK_ROOT             Local NVMe build root (default: /var/tmp/uvhs-ci-work)
   ANCHOR_ROOT           Persistent star-topology incremental anchor root (default: $WORK_ROOT/anchors)
   UVHS_PNR_DISABLE_ACCEL Set 1 to run baseline unaccelerated UVHS PnR (default: 0)
-  UVHS_PNR_INCR_ENABLE  0 | 1 enable incremental anchor resolve/promote (default: 1)
+  UVHS_PLATFORM         UVHS platform (default: V1; VP1902 disables incr/dump by default due to Vivado Rubik limit)
+  UVHS_PNR_INCR_ENABLE  0 | 1 enable incremental anchor resolve/promote (default: 0 on V1/VP1902, 1 otherwise)
   UVHS_PNR_MAX_THREADS  Vivado PnR thread count (default: 8)
   UVHS_PNR_BIT_THREADS  write_device_image/report_drc thread count (default: 8)
   UVHS_PNR_SKIP_UTIL    0 | 1 skip report_utilization -packthru (default: 1)
-  UVHS_PNR_DUMP_PRE_WR_BIT 0 | 1 dump pnr_pre_wr_bit.dcp (default: 1)
+  UVHS_PNR_DUMP_PRE_WR_BIT 0 | 1 dump pnr_pre_wr_bit.dcp (default: 0 on V1/VP1902, 1 otherwise)
   UVHS_PNR_STRATEGY     Optional override (default: uv_high_fanout_explore for nutshell/boom, uv_placer_balance_slrs for xiangshan/xs-*)
   UVHS_PNR_INCR_MODE    Optional override (default: RuntimeOptimized for nutshell/boom, TimingClosure for xiangshan/xs-*)
   ARTIFACT_REMOTE       Remote SSH host:root (default: hejian-1902:/rd_scratch/uvhs-ci)
@@ -80,12 +81,24 @@ fi
 FORCE_BUILD=${FORCE_BUILD:-0}
 WORK_ROOT=${WORK_ROOT:-/var/tmp/uvhs-ci-work}
 ANCHOR_ROOT=${ANCHOR_ROOT:-"$WORK_ROOT/anchors"}
+UVHS_PLATFORM=${UVHS_PLATFORM:-V1}
 UVHS_PNR_DISABLE_ACCEL=${UVHS_PNR_DISABLE_ACCEL:-0}
-UVHS_PNR_INCR_ENABLE=${UVHS_PNR_INCR_ENABLE:-1}
+case "$(printf '%s' "$UVHS_PLATFORM" | tr '[:lower:]' '[:upper:]')" in
+  V1|VP1902)
+    # Vivado 2024.2 and 2025.2 both disable Incremental Implementation on xcvp1902 (Rubik).
+    DEFAULT_INCR_ENABLE=0
+    DEFAULT_DUMP_PRE_WR_BIT=0
+    ;;
+  *)
+    DEFAULT_INCR_ENABLE=1
+    DEFAULT_DUMP_PRE_WR_BIT=1
+    ;;
+esac
+UVHS_PNR_INCR_ENABLE=${UVHS_PNR_INCR_ENABLE:-$DEFAULT_INCR_ENABLE}
 UVHS_PNR_MAX_THREADS=${UVHS_PNR_MAX_THREADS:-8}
 UVHS_PNR_BIT_THREADS=${UVHS_PNR_BIT_THREADS:-8}
 UVHS_PNR_SKIP_UTIL=${UVHS_PNR_SKIP_UTIL:-1}
-UVHS_PNR_DUMP_PRE_WR_BIT=${UVHS_PNR_DUMP_PRE_WR_BIT:-1}
+UVHS_PNR_DUMP_PRE_WR_BIT=${UVHS_PNR_DUMP_PRE_WR_BIT:-$DEFAULT_DUMP_PRE_WR_BIT}
 UVHS_PNR_STRATEGY=${UVHS_PNR_STRATEGY:-$DEFAULT_PNR_STRATEGY}
 UVHS_PNR_INCR_MODE=${UVHS_PNR_INCR_MODE:-$DEFAULT_INCR_MODE}
 ARTIFACT_REMOTE=${ARTIFACT_REMOTE:-hejian-1902:/rd_scratch/uvhs-ci}
@@ -376,7 +389,7 @@ fi
 "${TIME_CMD[@]}" make -C "$ENV_SCRIPTS_DIR/fpga_diff" uvhs \
   ENV_SCRIPTS_HOME="$STAGE_DIR/uvhs-out" \
   FPGA_BACKEND=uvhs \
-  UVHS_PLATFORM=V1 \
+  UVHS_PLATFORM="$UVHS_PLATFORM" \
   CPU="$CPU" \
   NO_DIFF=0 \
   DIFFTEST_HOSTIF=GBUS \
