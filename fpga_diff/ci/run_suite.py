@@ -307,6 +307,8 @@ def classify_case_output(spec: CaseSpec, rc: int, text: str, timed_out: bool) ->
         return "FAIL", "DiffTest MISMATCH"
     if re.search(r"HIT BAD TRAP", text, re.IGNORECASE):
         return "FAIL", "HIT BAD TRAP"
+    if re.search(r"HIT CRITICAL ERROR", text, re.IGNORECASE):
+        return "FAIL", "HIT CRITICAL ERROR (double trap)"
     if re.search(r"FAILED at pc", text):
         return "FAIL", "FAILED at pc"
     if re.search(r"\bSTUCK\b", text):

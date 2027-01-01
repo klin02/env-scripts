@@ -141,6 +141,10 @@ uvhs-ethusb  B0.F2  B0.F2  on  link down       false  0000
         self.assertEqual(st, "PASS")
         self.assertEqual(note, "")
         self.assertEqual(
+            run_suite.classify_case_output(spec, 0, "HIT CRITICAL ERROR\nHIT GOOD TRAP\n", False),
+            ("FAIL", "HIT CRITICAL ERROR (double trap)"),
+        )
+        self.assertEqual(
             run_suite.classify_case_output(spec, 134, "relay control lock: Input/output error\n", False),
             ("FAIL", "Relay/GBus transport error"),
         )
