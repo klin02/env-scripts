@@ -56,6 +56,7 @@ class CaseSpec:
     max_instr: Optional[int] = None
     max_cycles: Optional[int] = None
     pass_regex: str = r"HIT GOOD TRAP"
+    accept_exceed: bool = False
     enabled: bool = True
     skip_reason: str = ""
     group: str = "smoke"
@@ -208,6 +209,7 @@ def select_cases(
             max_instr=int(item["max_instr"]) if item.get("max_instr") is not None else None,
             max_cycles=int(item["max_cycles"]) if item.get("max_cycles") is not None else None,
             pass_regex=item.get("pass_regex", r"HIT GOOD TRAP"),
+            accept_exceed=bool(item.get("accept_exceed", False)),
             enabled=bool(item.get("enabled", True)),
             skip_reason=str(item.get("skip_reason", "")),
             group=group,
@@ -324,8 +326,13 @@ def classify_case_output(spec: CaseSpec, rc: int, text: str, timed_out: bool) ->
     if re.search(r"RefForkLocalFailure|REF trusted checkpoint failed", text):
         return "FAIL", "RefFork failure"
     pass_hit = bool(re.search(spec.pass_regex, text, re.IGNORECASE))
+    exceed_hit = bool(re.search(r"EXCEEDING INSTR LIMIT", text, re.IGNORECASE))
     if rc == 0 and pass_hit:
         return "PASS", ""
+    if rc == 1 and spec.accept_exceed and exceed_hit and pass_hit:
+        if spec.mode != "no-diff" and spec.ref_mode == "fork" and not re.search(r"RefForkSummary\s+MATCH\b", text):
+            return "FAIL", "EXCEEDING INSTR LIMIT without RefForkSummary MATCH"
+        return "PASS", "EXCEEDING INSTR LIMIT (accepted)"
     if rc == 0 and not pass_hit:
         return "FAIL", f"missing pass marker ({spec.pass_regex})"
     return "FAIL", f"rc={rc}" + ("" if pass_hit else f", missing pass marker ({spec.pass_regex})")

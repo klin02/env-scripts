@@ -153,6 +153,25 @@ uvhs-ethusb  B0.F2  B0.F2  on  link down       false  0000
             run_suite.classify_case_output(spec, 1, "RefForkLocalFailure Generation=0\n", False),
             ("FAIL", "RefFork failure"),
         )
+        exceed_spec = run_suite.CaseSpec(
+            name="spec06-400_perlbench",
+            image="x",
+            ref_mode="fork",
+            pass_regex=r"HIT GOOD TRAP|EXCEEDING INSTR LIMIT",
+            accept_exceed=True,
+        )
+        self.assertEqual(
+            run_suite.classify_case_output(
+                exceed_spec, 1, "Core 0: EXCEEDING INSTR LIMIT at pc = 0x0\nRefForkSummary MATCH Segments=1\n", False
+            ),
+            ("PASS", "EXCEEDING INSTR LIMIT (accepted)"),
+        )
+        self.assertEqual(
+            run_suite.classify_case_output(
+                exceed_spec, 1, "Core 0: EXCEEDING INSTR LIMIT at pc = 0x0\n", False
+            ),
+            ("FAIL", "EXCEEDING INSTR LIMIT without RefForkSummary MATCH"),
+        )
 
     def test_four_state_outputs_and_skip_not_error(self):
         with tempfile.TemporaryDirectory() as td:

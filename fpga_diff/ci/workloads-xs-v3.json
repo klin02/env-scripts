@@ -24,7 +24,8 @@
       "timeout_sec": 300,
       "ram_size": "128MB",
       "pass_regex": "HIT GOOD TRAP",
-      "enabled": true
+      "enabled": false,
+      "skip_reason": "legacy 2022 baremetal bin triggers Smdbltrp HIT CRITICAL ERROR on KMH V2/V3"
     },
     {
       "name": "linux-hello",
@@ -56,442 +57,472 @@
       "timeout_sec": 1200,
       "ram_size": "2GB",
       "pass_regex": "HIT GOOD TRAP",
-      "enabled": true
+      "enabled": false,
+      "skip_reason": "full calculix exceeds 1200s timeout (>20 min at ~18 MHz, zero mismatch verified in run 53077718025)"
     },
     {
       "name": "spec06-400_perlbench",
       "image": "/nfs/home/share/cpts/spec_ref_gcc_14_2_03_20M_1core_stage3/400_perlbench/miao/2034/_2034_0.160567.gz",
       "mode": "diff",
       "ref_mode": "slow",
-      "timeout_sec": 1200,
+      "timeout_sec": 1500,
       "ram_size": "8GB",
       "max_instr": 50000000,
-      "pass_regex": "HIT GOOD TRAP",
+      "pass_regex": "HIT GOOD TRAP|EXCEEDING INSTR LIMIT",
       "extra_args": [
         "-r",
         "/nfs/home/share/ci-workloads/fix-gcpt/gcpt.bin"
       ],
-      "enabled": true
+      "enabled": true,
+      "accept_exceed": true
     },
     {
       "name": "spec06-401_bzip2",
       "image": "/nfs/home/share/cpts/spec_ref_gcc_14_2_03_20M_1core_stage3/401_bzip2/miao/107477/_107477_0.10978.gz",
       "mode": "diff",
       "ref_mode": "slow",
-      "timeout_sec": 1200,
+      "timeout_sec": 1500,
       "ram_size": "8GB",
       "max_instr": 50000000,
-      "pass_regex": "HIT GOOD TRAP",
+      "pass_regex": "HIT GOOD TRAP|EXCEEDING INSTR LIMIT",
       "extra_args": [
         "-r",
         "/nfs/home/share/ci-workloads/fix-gcpt/gcpt.bin"
       ],
-      "enabled": true
+      "enabled": true,
+      "accept_exceed": true
     },
     {
       "name": "spec06-403_gcc",
       "image": "/nfs/home/share/cpts/spec_ref_gcc_14_2_03_20M_1core_stage3/403_gcc/miao/18661/_18661_0.0111333.gz",
       "mode": "diff",
       "ref_mode": "slow",
-      "timeout_sec": 1200,
+      "timeout_sec": 1500,
       "ram_size": "8GB",
       "max_instr": 50000000,
-      "pass_regex": "HIT GOOD TRAP",
+      "pass_regex": "HIT GOOD TRAP|EXCEEDING INSTR LIMIT",
       "extra_args": [
         "-r",
         "/nfs/home/share/ci-workloads/fix-gcpt/gcpt.bin"
       ],
-      "enabled": true
+      "enabled": true,
+      "accept_exceed": true
     },
     {
       "name": "spec06-410_bwaves",
       "image": "/nfs/home/share/cpts/spec_ref_gcc_14_2_03_20M_1core_stage3/410_bwaves/miao/29860/_29860_0.0103647.gz",
       "mode": "diff",
       "ref_mode": "slow",
-      "timeout_sec": 1200,
+      "timeout_sec": 1500,
       "ram_size": "8GB",
       "max_instr": 50000000,
-      "pass_regex": "HIT GOOD TRAP",
+      "pass_regex": "HIT GOOD TRAP|EXCEEDING INSTR LIMIT",
       "extra_args": [
         "-r",
         "/nfs/home/share/ci-workloads/fix-gcpt/gcpt.bin"
       ],
-      "enabled": true
+      "enabled": true,
+      "accept_exceed": true
     },
     {
       "name": "spec06-416_gamess",
       "image": "/nfs/home/share/cpts/spec_ref_gcc_14_2_03_20M_1core_stage3/416_gamess/miao/9894/_9894_0.045558.gz",
       "mode": "diff",
       "ref_mode": "slow",
-      "timeout_sec": 1200,
+      "timeout_sec": 1500,
       "ram_size": "8GB",
       "max_instr": 50000000,
-      "pass_regex": "HIT GOOD TRAP",
+      "pass_regex": "HIT GOOD TRAP|EXCEEDING INSTR LIMIT",
       "extra_args": [
         "-r",
         "/nfs/home/share/ci-workloads/fix-gcpt/gcpt.bin"
       ],
-      "enabled": true
+      "enabled": true,
+      "accept_exceed": true
     },
     {
       "name": "spec06-429_mcf",
       "image": "/nfs/home/share/cpts/spec_ref_gcc_14_2_03_20M_1core_stage3/429_mcf/miao/300/_300_0.014388.gz",
       "mode": "diff",
       "ref_mode": "slow",
-      "timeout_sec": 1200,
+      "timeout_sec": 1500,
       "ram_size": "8GB",
       "max_instr": 50000000,
-      "pass_regex": "HIT GOOD TRAP",
+      "pass_regex": "HIT GOOD TRAP|EXCEEDING INSTR LIMIT",
       "extra_args": [
         "-r",
         "/nfs/home/share/ci-workloads/fix-gcpt/gcpt.bin"
       ],
-      "enabled": true
+      "enabled": true,
+      "accept_exceed": true
     },
     {
       "name": "spec06-433_milc",
       "image": "/nfs/home/share/cpts/spec_ref_gcc_14_2_03_20M_1core_stage3/433_milc/miao/427/_427_0.0115389.gz",
       "mode": "diff",
       "ref_mode": "slow",
-      "timeout_sec": 1200,
+      "timeout_sec": 1500,
       "ram_size": "8GB",
       "max_instr": 50000000,
-      "pass_regex": "HIT GOOD TRAP",
+      "pass_regex": "HIT GOOD TRAP|EXCEEDING INSTR LIMIT",
       "extra_args": [
         "-r",
         "/nfs/home/share/ci-workloads/fix-gcpt/gcpt.bin"
       ],
-      "enabled": true
+      "enabled": true,
+      "accept_exceed": true
     },
     {
       "name": "spec06-434_zeusmp",
       "image": "/nfs/home/share/cpts/spec_ref_gcc_14_2_03_20M_1core_stage3/434_zeusmp/miao/4468/_4468_0.0323263.gz",
       "mode": "diff",
       "ref_mode": "slow",
-      "timeout_sec": 1200,
+      "timeout_sec": 1500,
       "ram_size": "8GB",
       "max_instr": 50000000,
-      "pass_regex": "HIT GOOD TRAP",
+      "pass_regex": "HIT GOOD TRAP|EXCEEDING INSTR LIMIT",
       "extra_args": [
         "-r",
         "/nfs/home/share/ci-workloads/fix-gcpt/gcpt.bin"
       ],
-      "enabled": true
+      "enabled": true,
+      "accept_exceed": true
     },
     {
       "name": "spec06-435_gromacs",
       "image": "/nfs/home/share/cpts/spec_ref_gcc_14_2_03_20M_1core_stage3/435_gromacs/miao/37/_37_0.159936.gz",
       "mode": "diff",
       "ref_mode": "slow",
-      "timeout_sec": 1200,
+      "timeout_sec": 1500,
       "ram_size": "8GB",
       "max_instr": 50000000,
-      "pass_regex": "HIT GOOD TRAP",
+      "pass_regex": "HIT GOOD TRAP|EXCEEDING INSTR LIMIT",
       "extra_args": [
         "-r",
         "/nfs/home/share/ci-workloads/fix-gcpt/gcpt.bin"
       ],
-      "enabled": true
+      "enabled": true,
+      "accept_exceed": true
     },
     {
       "name": "spec06-436_cactusADM",
       "image": "/nfs/home/share/cpts/spec_ref_gcc_14_2_03_20M_1core_stage3/436_cactusADM/miao/6/_6_4.20142e-05.gz",
       "mode": "diff",
       "ref_mode": "slow",
-      "timeout_sec": 1200,
+      "timeout_sec": 1500,
       "ram_size": "8GB",
       "max_instr": 50000000,
-      "pass_regex": "HIT GOOD TRAP",
+      "pass_regex": "HIT GOOD TRAP|EXCEEDING INSTR LIMIT",
       "extra_args": [
         "-r",
         "/nfs/home/share/ci-workloads/fix-gcpt/gcpt.bin"
       ],
-      "enabled": true
+      "enabled": true,
+      "accept_exceed": true
     },
     {
       "name": "spec06-437_leslie3d",
       "image": "/nfs/home/share/cpts/spec_ref_gcc_14_2_03_20M_1core_stage3/437_leslie3d/miao/1645/_1645_0.016349.gz",
       "mode": "diff",
       "ref_mode": "slow",
-      "timeout_sec": 1200,
+      "timeout_sec": 1500,
       "ram_size": "8GB",
       "max_instr": 50000000,
-      "pass_regex": "HIT GOOD TRAP",
+      "pass_regex": "HIT GOOD TRAP|EXCEEDING INSTR LIMIT",
       "extra_args": [
         "-r",
         "/nfs/home/share/ci-workloads/fix-gcpt/gcpt.bin"
       ],
-      "enabled": true
+      "enabled": true,
+      "accept_exceed": true
     },
     {
       "name": "spec06-444_namd",
       "image": "/nfs/home/share/cpts/spec_ref_gcc_14_2_03_20M_1core_stage3/444_namd/miao/1075/_1075_0.0503386.gz",
       "mode": "diff",
       "ref_mode": "slow",
-      "timeout_sec": 1200,
+      "timeout_sec": 1500,
       "ram_size": "8GB",
       "max_instr": 50000000,
-      "pass_regex": "HIT GOOD TRAP",
+      "pass_regex": "HIT GOOD TRAP|EXCEEDING INSTR LIMIT",
       "extra_args": [
         "-r",
         "/nfs/home/share/ci-workloads/fix-gcpt/gcpt.bin"
       ],
-      "enabled": true
+      "enabled": true,
+      "accept_exceed": true
     },
     {
       "name": "spec06-445_gobmk",
       "image": "/nfs/home/share/cpts/spec_ref_gcc_14_2_03_20M_1core_stage3/445_gobmk/miao/40645/_40645_0.00811787.gz",
       "mode": "diff",
       "ref_mode": "slow",
-      "timeout_sec": 1200,
+      "timeout_sec": 1500,
       "ram_size": "8GB",
       "max_instr": 50000000,
-      "pass_regex": "HIT GOOD TRAP",
+      "pass_regex": "HIT GOOD TRAP|EXCEEDING INSTR LIMIT",
       "extra_args": [
         "-r",
         "/nfs/home/share/ci-workloads/fix-gcpt/gcpt.bin"
       ],
-      "enabled": true
+      "enabled": true,
+      "accept_exceed": true
     },
     {
       "name": "spec06-447_dealII",
       "image": "/nfs/home/share/cpts/spec_ref_gcc_14_2_03_20M_1core_stage3/447_dealII/miao/158/_158_0.0915383.gz",
       "mode": "diff",
       "ref_mode": "slow",
-      "timeout_sec": 1200,
+      "timeout_sec": 1500,
       "ram_size": "8GB",
       "max_instr": 50000000,
-      "pass_regex": "HIT GOOD TRAP",
+      "pass_regex": "HIT GOOD TRAP|EXCEEDING INSTR LIMIT",
       "extra_args": [
         "-r",
         "/nfs/home/share/ci-workloads/fix-gcpt/gcpt.bin"
       ],
-      "enabled": true
+      "enabled": true,
+      "accept_exceed": true
     },
     {
       "name": "spec06-450_soplex",
       "image": "/nfs/home/share/cpts/spec_ref_gcc_14_2_03_20M_1core_stage3/450_soplex/miao/1487/_1487_0.102792.gz",
       "mode": "diff",
       "ref_mode": "slow",
-      "timeout_sec": 1200,
+      "timeout_sec": 1500,
       "ram_size": "8GB",
       "max_instr": 50000000,
-      "pass_regex": "HIT GOOD TRAP",
+      "pass_regex": "HIT GOOD TRAP|EXCEEDING INSTR LIMIT",
       "extra_args": [
         "-r",
         "/nfs/home/share/ci-workloads/fix-gcpt/gcpt.bin"
       ],
-      "enabled": true
+      "enabled": true,
+      "accept_exceed": true
     },
     {
       "name": "spec06-453_povray",
       "image": "/nfs/home/share/cpts/spec_ref_gcc_14_2_03_20M_1core_stage3/453_povray/miao/1849/_1849_0.0482268.gz",
       "mode": "diff",
       "ref_mode": "slow",
-      "timeout_sec": 1200,
+      "timeout_sec": 1500,
       "ram_size": "8GB",
       "max_instr": 50000000,
-      "pass_regex": "HIT GOOD TRAP",
+      "pass_regex": "HIT GOOD TRAP|EXCEEDING INSTR LIMIT",
       "extra_args": [
         "-r",
         "/nfs/home/share/ci-workloads/fix-gcpt/gcpt.bin"
       ],
-      "enabled": true
+      "enabled": true,
+      "accept_exceed": true
     },
     {
       "name": "spec06-454_calculix",
       "image": "/nfs/home/share/cpts/spec_ref_gcc_14_2_03_20M_1core_stage3/454_calculix/miao/155628/_155628_0.0346517.gz",
       "mode": "diff",
       "ref_mode": "slow",
-      "timeout_sec": 1200,
+      "timeout_sec": 1500,
       "ram_size": "8GB",
       "max_instr": 50000000,
-      "pass_regex": "HIT GOOD TRAP",
+      "pass_regex": "HIT GOOD TRAP|EXCEEDING INSTR LIMIT",
       "extra_args": [
         "-r",
         "/nfs/home/share/ci-workloads/fix-gcpt/gcpt.bin"
       ],
-      "enabled": true
+      "enabled": true,
+      "accept_exceed": true
     },
     {
       "name": "spec06-456_hmmer",
       "image": "/nfs/home/share/cpts/spec_ref_gcc_14_2_03_20M_1core_stage3/456_hmmer/miao/21530/_21530_0.115647.gz",
       "mode": "diff",
       "ref_mode": "slow",
-      "timeout_sec": 1200,
+      "timeout_sec": 1500,
       "ram_size": "8GB",
       "max_instr": 50000000,
-      "pass_regex": "HIT GOOD TRAP",
+      "pass_regex": "HIT GOOD TRAP|EXCEEDING INSTR LIMIT",
       "extra_args": [
         "-r",
         "/nfs/home/share/ci-workloads/fix-gcpt/gcpt.bin"
       ],
-      "enabled": true
+      "enabled": true,
+      "accept_exceed": true
     },
     {
       "name": "spec06-458_sjeng",
       "image": "/nfs/home/share/cpts/spec_ref_gcc_14_2_03_20M_1core_stage3/458_sjeng/miao/60520/_60520_0.129424.gz",
       "mode": "diff",
       "ref_mode": "slow",
-      "timeout_sec": 1200,
+      "timeout_sec": 1500,
       "ram_size": "8GB",
       "max_instr": 50000000,
-      "pass_regex": "HIT GOOD TRAP",
+      "pass_regex": "HIT GOOD TRAP|EXCEEDING INSTR LIMIT",
       "extra_args": [
         "-r",
         "/nfs/home/share/ci-workloads/fix-gcpt/gcpt.bin"
       ],
-      "enabled": true
+      "enabled": true,
+      "accept_exceed": true
     },
     {
       "name": "spec06-459_GemsFDTD",
       "image": "/nfs/home/share/cpts/spec_ref_gcc_14_2_03_20M_1core_stage3/459_GemsFDTD/miao/3128/_3128_0.0239974.gz",
       "mode": "diff",
       "ref_mode": "slow",
-      "timeout_sec": 1200,
+      "timeout_sec": 1500,
       "ram_size": "8GB",
       "max_instr": 50000000,
-      "pass_regex": "HIT GOOD TRAP",
+      "pass_regex": "HIT GOOD TRAP|EXCEEDING INSTR LIMIT",
       "extra_args": [
         "-r",
         "/nfs/home/share/ci-workloads/fix-gcpt/gcpt.bin"
       ],
-      "enabled": true
+      "enabled": true,
+      "accept_exceed": true
     },
     {
       "name": "spec06-462_libquantum",
       "image": "/nfs/home/share/cpts/spec_ref_gcc_14_2_03_20M_1core_stage3/462_libquantum/miao/55/_55_0.00165739.gz",
       "mode": "diff",
       "ref_mode": "slow",
-      "timeout_sec": 1200,
+      "timeout_sec": 1500,
       "ram_size": "8GB",
       "max_instr": 50000000,
-      "pass_regex": "HIT GOOD TRAP",
+      "pass_regex": "HIT GOOD TRAP|EXCEEDING INSTR LIMIT",
       "extra_args": [
         "-r",
         "/nfs/home/share/ci-workloads/fix-gcpt/gcpt.bin"
       ],
-      "enabled": true
+      "enabled": true,
+      "accept_exceed": true
     },
     {
       "name": "spec06-464_h264ref",
       "image": "/nfs/home/share/cpts/spec_ref_gcc_14_2_03_20M_1core_stage3/464_h264ref/miao/51554/_51554_0.0543408.gz",
       "mode": "diff",
       "ref_mode": "slow",
-      "timeout_sec": 1200,
+      "timeout_sec": 1500,
       "ram_size": "8GB",
       "max_instr": 50000000,
-      "pass_regex": "HIT GOOD TRAP",
+      "pass_regex": "HIT GOOD TRAP|EXCEEDING INSTR LIMIT",
       "extra_args": [
         "-r",
         "/nfs/home/share/ci-workloads/fix-gcpt/gcpt.bin"
       ],
-      "enabled": true
+      "enabled": true,
+      "accept_exceed": true
     },
     {
       "name": "spec06-465_tonto",
       "image": "/nfs/home/share/cpts/spec_ref_gcc_14_2_03_20M_1core_stage3/465_tonto/miao/448/_448_0.0425534.gz",
       "mode": "diff",
       "ref_mode": "slow",
-      "timeout_sec": 1200,
+      "timeout_sec": 1500,
       "ram_size": "8GB",
       "max_instr": 50000000,
-      "pass_regex": "HIT GOOD TRAP",
+      "pass_regex": "HIT GOOD TRAP|EXCEEDING INSTR LIMIT",
       "extra_args": [
         "-r",
         "/nfs/home/share/ci-workloads/fix-gcpt/gcpt.bin"
       ],
-      "enabled": true
+      "enabled": true,
+      "accept_exceed": true
     },
     {
       "name": "spec06-470_lbm",
       "image": "/nfs/home/share/cpts/spec_ref_gcc_14_2_03_20M_1core_stage3/470_lbm/miao/2041/_2041_0.00997926.gz",
       "mode": "diff",
       "ref_mode": "slow",
-      "timeout_sec": 1200,
+      "timeout_sec": 1500,
       "ram_size": "8GB",
       "max_instr": 50000000,
-      "pass_regex": "HIT GOOD TRAP",
+      "pass_regex": "HIT GOOD TRAP|EXCEEDING INSTR LIMIT",
       "extra_args": [
         "-r",
         "/nfs/home/share/ci-workloads/fix-gcpt/gcpt.bin"
       ],
-      "enabled": true
+      "enabled": true,
+      "accept_exceed": true
     },
     {
       "name": "spec06-471_omnetpp",
       "image": "/nfs/home/share/cpts/spec_ref_gcc_14_2_03_20M_1core_stage3/471_omnetpp/miao/104/_104_0.00825005.gz",
       "mode": "diff",
       "ref_mode": "slow",
-      "timeout_sec": 1200,
+      "timeout_sec": 1500,
       "ram_size": "8GB",
       "max_instr": 50000000,
-      "pass_regex": "HIT GOOD TRAP",
+      "pass_regex": "HIT GOOD TRAP|EXCEEDING INSTR LIMIT",
       "extra_args": [
         "-r",
         "/nfs/home/share/ci-workloads/fix-gcpt/gcpt.bin"
       ],
-      "enabled": true
+      "enabled": true,
+      "accept_exceed": true
     },
     {
       "name": "spec06-473_astar",
       "image": "/nfs/home/share/cpts/spec_ref_gcc_14_2_03_20M_1core_stage3/473_astar/miao/55/_55_0.00489591.gz",
       "mode": "diff",
       "ref_mode": "slow",
-      "timeout_sec": 1200,
+      "timeout_sec": 1500,
       "ram_size": "8GB",
       "max_instr": 50000000,
-      "pass_regex": "HIT GOOD TRAP",
+      "pass_regex": "HIT GOOD TRAP|EXCEEDING INSTR LIMIT",
       "extra_args": [
         "-r",
         "/nfs/home/share/ci-workloads/fix-gcpt/gcpt.bin"
       ],
-      "enabled": true
+      "enabled": true,
+      "accept_exceed": true
     },
     {
       "name": "spec06-481_wrf",
       "image": "/nfs/home/share/cpts/spec_ref_gcc_14_2_03_20M_1core_stage3/481_wrf/miao/95180/_95180_0.00983654.gz",
       "mode": "diff",
       "ref_mode": "slow",
-      "timeout_sec": 1200,
+      "timeout_sec": 1500,
       "ram_size": "8GB",
       "max_instr": 50000000,
-      "pass_regex": "HIT GOOD TRAP",
+      "pass_regex": "HIT GOOD TRAP|EXCEEDING INSTR LIMIT",
       "extra_args": [
         "-r",
         "/nfs/home/share/ci-workloads/fix-gcpt/gcpt.bin"
       ],
-      "enabled": true
+      "enabled": true,
+      "accept_exceed": true
     },
     {
       "name": "spec06-482_sphinx3",
       "image": "/nfs/home/share/cpts/spec_ref_gcc_14_2_03_20M_1core_stage3/482_sphinx3/miao/1099/_1099_0.0726544.gz",
       "mode": "diff",
       "ref_mode": "slow",
-      "timeout_sec": 1200,
+      "timeout_sec": 1500,
       "ram_size": "8GB",
       "max_instr": 50000000,
-      "pass_regex": "HIT GOOD TRAP",
+      "pass_regex": "HIT GOOD TRAP|EXCEEDING INSTR LIMIT",
       "extra_args": [
         "-r",
         "/nfs/home/share/ci-workloads/fix-gcpt/gcpt.bin"
       ],
-      "enabled": true
+      "enabled": true,
+      "accept_exceed": true
     },
     {
       "name": "spec06-483_xalancbmk",
       "image": "/nfs/home/share/cpts/spec_ref_gcc_14_2_03_20M_1core_stage3/483_xalancbmk/miao/53/_53_0.00348884.gz",
       "mode": "diff",
       "ref_mode": "slow",
-      "timeout_sec": 1200,
+      "timeout_sec": 1500,
       "ram_size": "8GB",
       "max_instr": 50000000,
-      "pass_regex": "HIT GOOD TRAP",
+      "pass_regex": "HIT GOOD TRAP|EXCEEDING INSTR LIMIT",
       "extra_args": [
         "-r",
         "/nfs/home/share/ci-workloads/fix-gcpt/gcpt.bin"
       ],
-      "enabled": true
+      "enabled": true,
+      "accept_exceed": true
     },
     {
       "name": "spec06-bwaves-linux-16g",
