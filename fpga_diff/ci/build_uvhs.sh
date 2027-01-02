@@ -44,7 +44,7 @@ Environment variables:
   XS_JVM_XMX               JVM heap passed to mill for XS elaboration (default: 32G)
   RTL_INCLUDE              Extra RTL filelist (default: external_llc.f for xs-v2, empty for xs-v3)
   DIFFTEST_REPO            Optional difftest git repo override (default: https://github.com/klin02/difftest.git for XS)
-  DIFFTEST_REF             Optional difftest commit/branch override (default: dc145b0c1734722c92db06837c0003ae0a097566 for XS)
+  DIFFTEST_REF             Optional difftest commit/branch override (default: cd0541dce878fde568110a8d12ff3a7a078d7160 for XS)
   NUTSHELL_CORE            inorder | ooo | embedded (default: inorder)
   NUTSHELL_MILL_ARGS       Extra mill args (default: "--difftest-config ESBIFDU")
   BOOM_CONFIG              BOOM Scala config (default: MediumBoomFpgaConfig)
@@ -118,7 +118,7 @@ case "$DESIGN" in
     DEFAULT_RTL_INCLUDE="/nfs/home/youkunlin/workspace/cmn/external_llc/external_llc.f"
     DEFAULT_NEMU_SO="/nfs/home/youkunlin/workspace/minjie-playground/jobs/20261113-kmhv2-bwaves-lmul4-fork/artifacts/riscv64-nemu-interpreter-so"
     DEFAULT_DIFFTEST_REPO="https://github.com/klin02/difftest.git"
-    DEFAULT_DIFFTEST_REF="dc145b0c1734722c92db06837c0003ae0a097566"
+    DEFAULT_DIFFTEST_REF="cd0541dce878fde568110a8d12ff3a7a078d7160"
     DEFAULT_PNR_STRATEGY="uv_placer_balance_slrs"
     DEFAULT_MIN_AVAIL_RAM_GB=85
     ;;
@@ -130,7 +130,7 @@ case "$DESIGN" in
     DEFAULT_RTL_INCLUDE=""
     DEFAULT_NEMU_SO="/nfs/home/youkunlin/workspace/minjie-v3-tuning/XiangShan/ready-to-run/riscv64-nemu-interpreter-so"
     DEFAULT_DIFFTEST_REPO="https://github.com/klin02/difftest.git"
-    DEFAULT_DIFFTEST_REF="dc145b0c1734722c92db06837c0003ae0a097566"
+    DEFAULT_DIFFTEST_REF="cd0541dce878fde568110a8d12ff3a7a078d7160"
     DEFAULT_PNR_STRATEGY="uv_placer_balance_slrs"
     DEFAULT_MIN_AVAIL_RAM_GB=85
     ;;
@@ -445,7 +445,7 @@ rm -rf "$BUILD_DESIGN_DIR/$RELEASE_NAME"
 FPGA_DIFF_DIR="$ENV_SCRIPTS_DIR/fpga_diff"
 HOST_BUILD_HOME="$RELEASE_HOME"
 HOST_DIFFTEST_SHA="$DIFFTEST_SHA"
-if [[ "$DESIGN" == nutshell || "$DESIGN" == boom ]]; then
+if [[ ( "$DESIGN" == nutshell || "$DESIGN" == boom ) && ! -s "$RELEASE_HOME/build/rtl/FpgaTop.sv" ]]; then
   # Both pilot generators emit SimTop. Stage their common board shell and filelist
   # from the last shared SimTop revision, keeping the unified UVHS flow and GBus.
   SIMTOP_REV=3ce35f98494c9cda0ee665dd3d64a261ca0bc7d7
