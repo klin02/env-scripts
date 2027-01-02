@@ -3,11 +3,13 @@
 
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import run_suite  # noqa: E402
@@ -28,6 +30,23 @@ class TestRunSuite(unittest.TestCase):
             run_suite.validate_board_slot("b0.f4")
         self.assertEqual(run_suite.SLOT_DEFAULT_CLOCKS["b0.f3"], "14 15 16 17")
         self.assertEqual(run_suite.SLOT_DEFAULT_CLOCKS["b0.f2"], "18 19 20 21")
+
+    def test_query_runs_in_scratch(self):
+        with tempfile.TemporaryDirectory() as td:
+            args = run_suite.parse_args([
+                "--dry-run", "--remote-root", td, "--out-dir", td,
+                "--relay-env-script", "/dev/null", "--run-id", "test",
+            ])
+            runner = run_suite.BoardRunner(args)
+            with patch.object(runner, "ssh") as ssh:
+                runner.query_fpgas()
+            script = ssh.call_args[0][0]
+            stub = 'uvhs2_shell() { pwd; cat "$8"; }\n'
+            output = subprocess.check_output(["bash", "-c", stub + script], text=True)
+            cwd, query, stop = output.splitlines()
+            self.assertTrue(cwd.startswith(f"{td}/logs/query-test-"))
+            self.assertEqual((query, stop), ("query -fpgas -all", "exit"))
+            self.assertFalse(Path(cwd).exists())
 
     def test_reclaim_protocol_cross_repo(self):
         q = """

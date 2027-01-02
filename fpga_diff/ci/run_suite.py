@@ -869,9 +869,9 @@ class BoardRunner:
         tmp_work = f"{self.remote_root}/logs/query-{self.run_id}-{int(time.time() * 1000)}"
         script = (
             f"source {shlex.quote(self.args.relay_env_script)} >/dev/null 2>&1; "
-            f"mkdir -p {shlex.quote(tmp_work)}; "
-            f"printf 'query -fpgas -all\\nexit\\n' > {shlex.quote(tmp_work)}/q.tcl; "
-            f"uvhs2_shell -t runtime -device V1 -work {shlex.quote(tmp_work)} -script {shlex.quote(tmp_work)}/q.tcl 2>&1; "
+            f"mkdir -p {shlex.quote(tmp_work)} && cd {shlex.quote(tmp_work)} || exit 1; "
+            "printf 'query -fpgas -all\\nexit\\n' > q.tcl && "
+            'uvhs2_shell -t runtime -device V1 -work "$PWD" -script "$PWD/q.tcl" 2>&1; '
             f"rc=$?; rm -rf {shlex.quote(tmp_work)}; exit $rc"
         )
         proc = self.ssh(script, timeout=90, check=False)

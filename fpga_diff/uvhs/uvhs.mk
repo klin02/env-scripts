@@ -15,7 +15,7 @@ DDR_ECC ?= 1
 UVHS_PROBE_TCL ?= $(if $(filter 1,$(NO_DIFF)),,$(if $(filter kmh xiangshan,$(CPU)),$(UVHS_COMPILATION_DIR)/probe_kmh.tcl,$(UVHS_COMPILATION_DIR)/probe_ila.tcl))
 UVHS_PROBE_PATH := $(if $(strip $(UVHS_PROBE_TCL)),$(abspath $(UVHS_PROBE_TCL)),)
 UVHS_DDR_AXI_WIDTH := $(if $(filter nutshell boom,$(CPU)),64,256)
-UVHS_WORK_DIR := $(ENV_SCRIPTS_HOME)/$(PRJ_NAME)
+UVHS_WORK_DIR := $(abspath $(ENV_SCRIPTS_HOME)/$(PRJ_NAME))
 UVHS_FILELIST := $(UVHS_WORK_DIR)/rtl/filelist.f
 
 UVHS_EXPORT_IP_FORCE ?= 0
@@ -224,7 +224,8 @@ uvhs_write_bitstream:
 	test -f "$(UVHS_RUNTIME_DIR)/runtime_server.tcl"
 	test -x "$(UVHS_RUNTIME_DIR)/runtime_session.sh"
 	mkdir -p "$(UVHS_RUNTIME_WORK_DIR)"
-	$(UVHS_TOOL_ENV) UVHS_DB_PATH="$(UVHS_RUNTIME_DB)" \
+	cd "$(UVHS_RUNTIME_WORK_DIR)" && \
+	$(UVHS_TOOL_ENV) UVHS_DB_PATH="$(abspath $(UVHS_RUNTIME_DB))" \
 	UVHS_RUNTIME_WORK_DIR="$(UVHS_RUNTIME_WORK_DIR)" \
 	UVHS_COMMAND_FILE="$(UVHS_RUNTIME_COMMAND_FILE)" \
 	UVHS_RUNTIME_READY_FILE="$(UVHS_RUNTIME_READY_FILE)" \

@@ -112,6 +112,9 @@ if [[ $hostif == XDMA ]]; then
 fi
 args=(--connect "$connect" --port "$port" --token-file "$session/token")
 if [[ $hostif == GBUS ]]; then
+  # Keep relative GBus console logs in this SSH session, not the login home.
+  daemon=$(realpath -- "$daemon")
+  cd "$session"
   args+=(--gbus-host "$gbus_host" --board "$gbus_board" --fpga "$gbus_fpga")
 fi
 "$daemon" "${args[@]}" &
