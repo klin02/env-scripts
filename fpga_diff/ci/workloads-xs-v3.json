@@ -4,6 +4,8 @@
   "ram_size": "256MB",
   "ref_mode": "slow",
   "sample_count": 0,
+  "hard_recover_on_fail": true,
+  "reset_between_cases": true,
   "sparse_h2c": "auto",
   "comment": "sample_count=0 (or 'all') runs all enabled pool/SPEC cases; set sample_count>0 for reproducible random sampling.",
   "smoke": [
