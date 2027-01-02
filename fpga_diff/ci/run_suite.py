@@ -300,6 +300,7 @@ class CaseSpec:
     skip_reason: str = ""
     group: str = "smoke"
     extra_args: List[str] = field(default_factory=list)
+    nemu_so: str = ""
 
 
 @dataclass
@@ -453,6 +454,7 @@ def select_cases(
             skip_reason=str(item.get("skip_reason", "")),
             group=group,
             extra_args=list(item.get("extra_args", [])),
+            nemu_so=item.get("nemu_so", ""),
         )
 
     smoke_specs = [to_spec(c, "smoke") for c in suite.get("smoke", [])]
@@ -1101,7 +1103,7 @@ fi
 
         port = pick_free_port(self.args.relay_port)
         fpga_host = str(nfs_bundle / "fpga-host")
-        nemu_so = str(nfs_bundle / "riscv64-nemu-interpreter-so")
+        nemu_so = spec.nemu_so or str(nfs_bundle / "riscv64-nemu-interpreter-so")
         log_path = self.logs_dir / f"{spec.name}.log"
         relay_log_save = self.logs_dir / f"{spec.name}.relay.log"
         host_env_sh = str(Path(self.args.env_scripts_dir) / "fpga_diff" / "tools" / "relay" / "host_env.sh")
@@ -1730,11 +1732,11 @@ exit $rc
 def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="UVHS VP1902 single-job board regression runner")
     default_env = str(Path(__file__).resolve().parents[2])
-    p.add_argument("--suite", default=str(Path(__file__).resolve().parent / "workloads-nutshell.json"))
+    p.add_argument("--suite", help="Defaults to workloads-<design>.json")
     p.add_argument("--design", default="nutshell")
     p.add_argument("--repo", default=os.environ.get("GITHUB_REPOSITORY", ""))
     p.add_argument("--bundle-id", default="latest")
-    p.add_argument("--board-slot", default="b0.f3")
+    p.add_argument("--board-slot", help="Defaults to b0.f2 for boom/xs-v3 and b0.f3 for nutshell/xs-v2")
     p.add_argument("--allow-other-slot", action="store_true")
     p.add_argument("--global-clocks", default="")
     p.add_argument("--remote-host", default="hejian-1902")
@@ -1780,7 +1782,12 @@ def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     p.add_argument("--heartbeat-sec", type=float,
                    default=float(os.environ.get("UVHS_CI_HEARTBEAT_SEC", "60")))
     p.add_argument("--dry-run", action="store_true")
-    return p.parse_args(argv)
+    args = p.parse_args(argv)
+    if args.suite is None:
+        args.suite = str(Path(__file__).resolve().with_name(f"workloads-{args.design}.json"))
+    if args.board_slot is None:
+        args.board_slot = "b0.f2" if args.design in ("boom", "xs-v3") else "b0.f3"
+    return args
 
 
 def main() -> int:

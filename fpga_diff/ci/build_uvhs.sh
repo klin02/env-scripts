@@ -6,17 +6,17 @@ usage() {
 Usage: build_uvhs.sh [--check-only | --frontend-only]
 
 Environment variables:
-  DESIGN                   nutshell | xiangshan | xs-v2 | xs-v3 (default: nutshell)
-  CPU                      nutshell | kmh (default: derived from DESIGN)
+  DESIGN                   nutshell | boom | xiangshan | xs-v2 | xs-v3 (default: nutshell)
+  CPU                      nutshell | boom | kmh (default: derived from DESIGN)
   DESIGN_DIR               Path to checked-out design repo (required)
   ENV_SCRIPTS_DIR          Path to env-scripts repo (default: inferred from script path)
-  BOARD_SLOT               Target UVHS slot: b0.f2 | b0.f3 (default: b0.f3 for nutshell/xs-v2, b0.f2 for xs-v3;
+  BOARD_SLOT               Target UVHS slot: b0.f2 | b0.f3 (default: b0.f3 for nutshell/xs-v2, b0.f2 for boom/xs-v3;
                            b0.f0/b0.f1/b1.f0/b1.f1 are hard-refused)
   UVHS_V1_GLOBAL_CLOCKS    Space-separated global clocks (default: "14 15 16 17" for b0.f3, "18 19 20 21" for b0.f2)
   FORCE_BUILD              0 | 1 (default: 0)
   WORK_ROOT                Local NVMe build root (default: /var/tmp/uvhs-ci-work)
   HEAVY_BUILD_LOCK         Per-host flock file serializing heavy UVHS/Vivado PnR (default: /var/tmp/uvhs-ci-heavy-build.lock)
-  MIN_AVAIL_RAM_GB         Minimum MemAvailable (GiB) required before launching uvhs PnR (default: 85 xs-v2/xs-v3, 35 nutshell)
+  MIN_AVAIL_RAM_GB         Minimum MemAvailable (GiB) required before launching uvhs PnR (default: 85 xs-v2/xs-v3, 35 nutshell/boom)
   RAM_WAIT_TIMEOUT_SEC     Max seconds to wait for MIN_AVAIL_RAM_GB (default: 14400)
   ARTIFACT_REMOTE          Remote SSH host:root (default: hejian-1902:/rd_scratch/uvhs-ci)
   NFS_BUNDLE_ROOT          Shared NFS compact bundle root (default: /nfs/home/youkunlin/uvhs-ci/bundles)
@@ -27,7 +27,7 @@ Environment variables:
   UVHS_PNR_MAX_THREADS     PR #221 PnR thread cap (default: 8)
   UVHS_PNR_MAX_PROCESSES   PR #221 PnR process cap (default: unset)
   UVHS_PNR_BIT_THREADS     PR #221 write_device_image/report_drc thread cap (default: 8)
-  UVHS_PNR_STRATEGY        PnR strategy (default: uv_placer_balance_slrs for XS, uv_high_fanout_explore for NutShell)
+  UVHS_PNR_STRATEGY        PnR strategy (default: uv_placer_balance_slrs for XS, uv_high_fanout_explore for NutShell/BOOM)
   UVHS_PNR_SKIP_UTIL       0 | 1 (default: 1)
   UVHS_PNR_DUMP_PRE_WR_BIT 0 | 1 (default: 1)
   UVHS_PNR_INCR_MODE       RuntimeOptimized | TimingClosure | Quick (default: RuntimeOptimized)
@@ -39,9 +39,15 @@ Environment variables:
   XS_JVM_XMX               JVM heap passed to mill for XS elaboration (default: 32G)
   RTL_INCLUDE              Extra RTL filelist (default: external_llc.f for xs-v2, empty for xs-v3)
   DIFFTEST_REPO            Optional difftest git repo override (default: https://github.com/klin02/difftest.git for XS)
-  DIFFTEST_REF             Optional difftest commit/branch override (default: 0addcc74bd0fb523dd2f150b2dfcf7cf81417558 for XS)
+  DIFFTEST_REF             Optional difftest commit/branch override (default: dc145b0c1734722c92db06837c0003ae0a097566 for XS)
   NUTSHELL_CORE            inorder | ooo | embedded (default: inorder)
   NUTSHELL_MILL_ARGS       Extra mill args (default: "--difftest-config ESBIFDU")
+  BOOM_CONFIG              BOOM Scala config (default: MediumBoomFpgaConfig)
+  BOOM_MEM_SIZE            DRAM size (default: 0x80000000)
+  BOOM_DIFFTEST_CONFIG     DiffTest config (default: ESBIFDU)
+  BOOM_MILL_VERSION        Mill version (default: 0.12.3)
+  BOOM_JOBS                Parallel make jobs (default: 8)
+  DIFFTEST_HOST_FALLBACK_REF  Relay host revision for SimTop releases without fpga-relay
   NEMU_SO                  Optional override path for riscv64-nemu-interpreter-so
   KEEP_SUCCESS             Number of unpinned bundles to retain (default: 5)
   KEEP_FAIL_PIN            Number of .pin failure bundles to retain (default: 3)
@@ -83,6 +89,13 @@ case "$DESIGN" in
     DEFAULT_PNR_STRATEGY="uv_high_fanout_explore"
     DEFAULT_MIN_AVAIL_RAM_GB=35
     ;;
+  boom)
+    DEFAULT_CPU=boom
+    DEFAULT_SLOT=b0.f2
+    DEFAULT_PNR_STRATEGY="uv_high_fanout_explore"
+    DEFAULT_MIN_AVAIL_RAM_GB=35
+    DEFAULT_NEMU_SO="/nfs/home/youkunlin/workspace/minjie-playground/ready-to-run/boom100-pr185-linux-coremark-20261025/reference/ordinary/riscv64-nemu-interpreter-so"
+    ;;
   xs-v2|xiangshan)
     DESIGN=xs-v2
     DEFAULT_CPU=kmh
@@ -109,7 +122,7 @@ case "$DESIGN" in
     DEFAULT_MIN_AVAIL_RAM_GB=85
     ;;
   *)
-    echo "ERROR: unsupported DESIGN=$DESIGN (expected nutshell, xs-v2, xs-v3, or xiangshan)" >&2
+    echo "ERROR: unsupported DESIGN=$DESIGN (expected nutshell, boom, xs-v2, xs-v3, or xiangshan)" >&2
     exit 2
     ;;
 esac
@@ -170,6 +183,12 @@ DIFFTEST_REF=${DIFFTEST_REF-$DEFAULT_DIFFTEST_REF}
 
 NUTSHELL_CORE=${NUTSHELL_CORE:-inorder}
 NUTSHELL_MILL_ARGS=${NUTSHELL_MILL_ARGS:-"--difftest-config ESBIFDU"}
+BOOM_CONFIG=${BOOM_CONFIG:-MediumBoomFpgaConfig}
+BOOM_MEM_SIZE=${BOOM_MEM_SIZE:-0x80000000}
+BOOM_DIFFTEST_CONFIG=${BOOM_DIFFTEST_CONFIG:-ESBIFDU}
+BOOM_MILL_VERSION=${BOOM_MILL_VERSION:-0.12.3}
+BOOM_JOBS=${BOOM_JOBS:-8}
+DIFFTEST_HOST_FALLBACK_REF=${DIFFTEST_HOST_FALLBACK_REF:-9bb96358532968f2028b9c5930866d871f45b854}
 KEEP_SUCCESS=${KEEP_SUCCESS:-5}
 KEEP_FAIL_PIN=${KEEP_FAIL_PIN:-3}
 SSH_CONTROL_PATH=${SSH_CONTROL_PATH:-/tmp/ssh-cm-%u-%r@%h:%p}
@@ -330,38 +349,15 @@ if [[ "$DESIGN" == "nutshell" ]]; then
     MILL_ARGS="$NUTSHELL_MILL_ARGS" \
     2>&1 | tee "$LOG_DIR/01-verilog.log"
 
-  echo "--- [2/5] Generate fpga-release ---"
-  RELEASE_SUFFIX="ci-${BUNDLE_ID}"
-  make -C "$BUILD_DESIGN_DIR/difftest" \
-    NOOP_HOME="$BUILD_DESIGN_DIR" \
-    RELEASE_DIR="$STAGE_DIR/releases" \
-    RELEASE_SUFFIX="$RELEASE_SUFFIX" \
-    fpga-release \
-    2>&1 | tee "$LOG_DIR/02-release.log"
-
-  RELEASE_TAR=$(ls -1t "$STAGE_DIR/releases"/*"${RELEASE_SUFFIX}".tar.gz | head -n 1)
-  [[ -f "$RELEASE_TAR" ]] || { echo "ERROR: fpga-release tarball not found" >&2; exit 1; }
-  RELEASE_NAME=$(basename "$RELEASE_TAR" .tar.gz)
-  RELEASE_HOME="$STAGE_DIR/releases/$RELEASE_NAME"
-  tar -xzf "$RELEASE_TAR" -C "$STAGE_DIR/releases"
-  rm -rf "$BUILD_DESIGN_DIR/$RELEASE_NAME"
-  [[ -d "$RELEASE_HOME/build/rtl" ]] || { echo "ERROR: unpacked release RTL missing: $RELEASE_HOME/build/rtl" >&2; exit 1; }
-
-  echo "--- [3/5] Build fpga-host (GBus/XDMA relay-capable) ---"
-  NOOP_HOME="$RELEASE_HOME" DESIGN_DIR="$RELEASE_HOME" make -C "$RELEASE_HOME/difftest" fpga-host \
-    RELEASE=1 FPGA=1 DIFFTEST_PERFCNT=1 USE_XDMA_H2C=1 \
-    USE_THREAD_MEMPOOL=1 DIFFTEST_FAST_REF=1 DIFFTEST_FORK_REF=1 \
-    2>&1 | tee "$LOG_DIR/03-fpga-host.log"
-  FPGA_HOST_BIN="$RELEASE_HOME/build/fpga-host"
-  [[ -x "$FPGA_HOST_BIN" ]] || { echo "ERROR: fpga-host binary missing: $FPGA_HOST_BIN" >&2; exit 1; }
-  if ldd "$FPGA_HOST_BIN" | grep -q libuvgbus; then
-    echo "ERROR: fpga-host must NOT link libuvgbus.so" >&2
-    exit 1
-  fi
-
-  echo "--- [4/5] Verify NEMU REF .so ABI ---"
-  NEMU_SO_SRC=${NEMU_SO:-"$BUILD_DESIGN_DIR/ready-to-run/riscv64-nemu-interpreter-so"}
-elif [[ "$DESIGN" == "xs-v2" || "$DESIGN" == "xs-v3" ]]; then
+  DEFAULT_NEMU_SO="$BUILD_DESIGN_DIR/ready-to-run/riscv64-nemu-interpreter-so"
+elif [[ "$DESIGN" == "boom" ]]; then
+  echo "--- [1/5] Generate BOOM Verilog (CONFIG=$BOOM_CONFIG DIFFTEST_CONFIG=$BOOM_DIFFTEST_CONFIG) ---"
+  rm -rf "$BUILD_DESIGN_DIR/build/rtl" "$BUILD_DESIGN_DIR/build/generated-src"
+  NOOP_HOME="$BUILD_DESIGN_DIR" make -C "$BUILD_DESIGN_DIR" verilog \
+    CONFIG="$BOOM_CONFIG" MEM_SIZE="$BOOM_MEM_SIZE" DIFFTEST_CONFIG="$BOOM_DIFFTEST_CONFIG" \
+    MILL_VERSION="$BOOM_MILL_VERSION" -j"$BOOM_JOBS" \
+    2>&1 | tee "$LOG_DIR/01-verilog.log"
+else
   if [[ -n "$RTL_INCLUDE" && ! -f "$RTL_INCLUDE" ]]; then
     echo "ERROR: RTL_INCLUDE file not found: $RTL_INCLUDE" >&2
     exit 1
@@ -404,45 +400,95 @@ elif [[ "$DESIGN" == "xs-v2" || "$DESIGN" == "xs-v3" ]]; then
       ./scripts/gen_sep_mem.sh ./scripts/vlsi_mem_gen build/rtl/XSTop.sv.conf build/rtl
     fi
   ) 2>&1 | tee "$LOG_DIR/01-verilog.log"
+fi
 
-  echo "--- [2/5] Generate fpga-release ---"
-  RELEASE_SUFFIX="ci-${BUNDLE_ID}"
-  make -C "$BUILD_DESIGN_DIR/difftest" \
-    NOOP_HOME="$BUILD_DESIGN_DIR" \
-    RELEASE_DIR="$STAGE_DIR/releases" \
-    RELEASE_SUFFIX="$RELEASE_SUFFIX" \
-    fpga-release \
-    2>&1 | tee "$LOG_DIR/02-release.log"
+echo "--- [2/5] Generate fpga-release ---"
+RELEASE_SUFFIX="ci-${BUNDLE_ID}"
+make -C "$BUILD_DESIGN_DIR/difftest" \
+  NOOP_HOME="$BUILD_DESIGN_DIR" \
+  RELEASE_DIR="$STAGE_DIR/releases" \
+  RELEASE_SUFFIX="$RELEASE_SUFFIX" \
+  fpga-release \
+  2>&1 | tee "$LOG_DIR/02-release.log"
 
-  RELEASE_TAR=$(ls -1t "$STAGE_DIR/releases"/*"${RELEASE_SUFFIX}".tar.gz | head -n 1)
-  [[ -f "$RELEASE_TAR" ]] || { echo "ERROR: fpga-release tarball not found" >&2; exit 1; }
-  RELEASE_NAME=$(basename "$RELEASE_TAR" .tar.gz)
-  RELEASE_HOME="$STAGE_DIR/releases/$RELEASE_NAME"
-  tar -xzf "$RELEASE_TAR" -C "$STAGE_DIR/releases"
-  rm -rf "$BUILD_DESIGN_DIR/$RELEASE_NAME"
-  [[ -d "$RELEASE_HOME/build/rtl" ]] || { echo "ERROR: unpacked release RTL missing: $RELEASE_HOME/build/rtl" >&2; exit 1; }
+RELEASE_TAR=$(ls -1t "$STAGE_DIR/releases"/*"${RELEASE_SUFFIX}".tar.gz | head -n 1)
+[[ -f "$RELEASE_TAR" ]] || { echo "ERROR: fpga-release tarball not found" >&2; exit 1; }
+RELEASE_NAME=$(basename "$RELEASE_TAR" .tar.gz)
+RELEASE_HOME="$STAGE_DIR/releases/$RELEASE_NAME"
+tar -xzf "$RELEASE_TAR" -C "$STAGE_DIR/releases"
+rm -rf "$BUILD_DESIGN_DIR/$RELEASE_NAME"
+[[ -d "$RELEASE_HOME/build/rtl" ]] || { echo "ERROR: unpacked release RTL missing: $RELEASE_HOME/build/rtl" >&2; exit 1; }
+
+FPGA_DIFF_DIR="$ENV_SCRIPTS_DIR/fpga_diff"
+HOST_BUILD_HOME="$RELEASE_HOME"
+HOST_DIFFTEST_SHA="$DIFFTEST_SHA"
+if [[ "$DESIGN" == nutshell || "$DESIGN" == boom ]]; then
+  # Both pilot generators emit SimTop. Stage their common board shell and filelist
+  # from the last shared SimTop revision, keeping the unified UVHS flow and GBus.
+  SIMTOP_REV=3ce35f98494c9cda0ee665dd3d64a261ca0bc7d7
+  if ! git -C "$ENV_SCRIPTS_DIR" cat-file -e "$SIMTOP_REV^{commit}"; then
+    git -C "$ENV_SCRIPTS_DIR" fetch --no-tags --depth=1 origin "$SIMTOP_REV"
+  fi
+  git -C "$ENV_SCRIPTS_DIR" archive "$ENV_SCRIPTS_SHA" fpga_diff | tar -x -C "$STAGE_DIR"
+  git -C "$ENV_SCRIPTS_DIR" archive "$SIMTOP_REV" fpga_diff/src/rtl/common \
+    "fpga_diff/src/rtl/$DESIGN/SimTop_wrapper.sv" fpga_diff/tools/update_core_flist.sh | tar -x -C "$STAGE_DIR"
+  FPGA_DIFF_DIR="$STAGE_DIR/fpga_diff"
+  python3 - "$DESIGN" "$RELEASE_HOME/build/rtl/SimTop.sv" "$FPGA_DIFF_DIR/src/rtl/$DESIGN/SimTop_wrapper.sv" <<'PY'
+import re, sys
+from pathlib import Path
+
+design, top, wrapper = sys.argv[1:]
+sim = Path(top).read_text()
+if design == "nutshell":
+    # sim-verilog skips NutShell's bus flattening; preserve child .port names.
+    sim = re.sub(r"(?<![\w.])(io_mmio|io_frontend)_(aw|ar|w|r|b)_(?:bits_)?", r"\1_\2", sim)
+    Path(top).write_text(sim)
+header = re.search(r"\bmodule\s+SimTop\s*\((.*?)\);", sim, re.S).group(1)
+instance = re.search(r"\bSimTop\s+u_SimTop\s*\((.*?)\);", Path(wrapper).read_text(), re.S).group(1)
+ports = set(re.findall(r"\b(\w+)\s*(?:,|$)", re.sub(r"//.*", "", header)))
+missing = set(re.findall(r"\.(\w+)\s*\(", instance)) - ports
+if missing:
+    sys.exit(f"{design} SimTop.sv missing wrapper ports: {sorted(missing)}")
+print(f"INFO: verified {design} SimTop.sv against {wrapper}")
+PY
+
+  if [[ ! -f "$RELEASE_HOME/difftest/src/test/csrc/plugin/fpga-relay/host/fpga_relay.h" ]]; then
+    echo "INFO: $DESIGN difftest@$DIFFTEST_SHA lacks fpga-relay; building host at $DIFFTEST_HOST_FALLBACK_REF"
+    HOST_BUILD_HOME="$STAGE_DIR/host-difftest-build"
+    mkdir -p "$HOST_BUILD_HOME/build"
+    cp -a "$RELEASE_HOME/build/generated-src" "$HOST_BUILD_HOME/build/"
+    git init -q "$HOST_BUILD_HOME/difftest"
+    git -C "$HOST_BUILD_HOME/difftest" fetch --depth=1 https://github.com/OpenXiangShan/difftest.git "$DIFFTEST_HOST_FALLBACK_REF"
+    git -C "$HOST_BUILD_HOME/difftest" checkout -q FETCH_HEAD
+    HOST_DIFFTEST_SHA=$(git -C "$HOST_BUILD_HOME/difftest" rev-parse HEAD)
+  fi
+else
   if [[ ! -s "$RELEASE_HOME/build/rtl/FpgaTop.sv" ]]; then
     echo "ERROR: FpgaTop.sv missing in release RTL ($RELEASE_HOME/build/rtl/FpgaTop.sv); ensure difftest#1106 and Top.scala fpgaTop patch are applied" >&2
     exit 1
   fi
   echo "INFO: verified FpgaTop.sv ($(stat -c%s "$RELEASE_HOME/build/rtl/FpgaTop.sv") bytes)"
-
-  echo "--- [3/5] Build fpga-host (GBus/XDMA relay-capable) ---"
-  NOOP_HOME="$RELEASE_HOME" DESIGN_DIR="$RELEASE_HOME" make -C "$RELEASE_HOME/difftest" fpga-host \
-    RELEASE=1 FPGA=1 DIFFTEST_PERFCNT=1 USE_XDMA_H2C=1 \
-    USE_THREAD_MEMPOOL=1 DIFFTEST_FAST_REF=1 DIFFTEST_FORK_REF=1 \
-    2>&1 | tee "$LOG_DIR/03-fpga-host.log"
-  FPGA_HOST_BIN="$RELEASE_HOME/build/fpga-host"
-  [[ -x "$FPGA_HOST_BIN" ]] || { echo "ERROR: fpga-host binary missing: $FPGA_HOST_BIN" >&2; exit 1; }
-  if ldd "$FPGA_HOST_BIN" | grep -q libuvgbus; then
-    echo "ERROR: fpga-host must NOT link libuvgbus.so" >&2
-    exit 1
-  fi
-
-  echo "--- [4/5] Verify NEMU REF .so ABI ---"
-  NEMU_SO_SRC=${NEMU_SO:-$DEFAULT_NEMU_SO}
 fi
 
+echo "--- [3/5] Build fpga-host (GBus/XDMA relay-capable) ---"
+NOOP_HOME="$HOST_BUILD_HOME" DESIGN_DIR="$HOST_BUILD_HOME" make -C "$HOST_BUILD_HOME/difftest" fpga-host \
+  RELEASE=1 FPGA=1 DIFFTEST_PERFCNT=1 USE_XDMA_H2C=1 \
+  USE_THREAD_MEMPOOL=1 DIFFTEST_FAST_REF=1 DIFFTEST_FORK_REF=1 \
+  2>&1 | tee "$LOG_DIR/03-fpga-host.log"
+FPGA_HOST_BIN="$HOST_BUILD_HOME/build/fpga-host"
+[[ -x "$FPGA_HOST_BIN" ]] || { echo "ERROR: fpga-host binary missing: $FPGA_HOST_BIN" >&2; exit 1; }
+if ldd "$FPGA_HOST_BIN" | grep -F libuvgbus >/dev/null; then
+  echo "ERROR: fpga-host must NOT link libuvgbus.so" >&2
+  exit 1
+fi
+
+if ! grep -aqF FPGA_RELAY_LISTEN "$FPGA_HOST_BIN"; then
+  echo "ERROR: fpga-host lacks FPGA relay support (missing FPGA_RELAY_LISTEN)" >&2
+  exit 1
+fi
+
+echo "--- [4/5] Verify NEMU REF .so ABI ---"
+NEMU_SO_SRC=${NEMU_SO:-$DEFAULT_NEMU_SO}
 [[ -f "$NEMU_SO_SRC" ]] || { echo "ERROR: NEMU REF .so not found: $NEMU_SO_SRC" >&2; exit 1; }
 NEMU_SYMS=$(nm -D "$NEMU_SO_SRC")
 for sym in difftest_init difftest_exec difftest_memcpy difftest_csrcpy difftest_display; do
@@ -499,7 +545,7 @@ if (( FRONTEND_ONLY )); then
 fi
 
 MAKE_UVHS_ARGS=(
-  -C "$ENV_SCRIPTS_DIR/fpga_diff" "$UVHS_TARGET"
+  -C "$FPGA_DIFF_DIR" "$UVHS_TARGET"
   ENV_SCRIPTS_HOME="$STAGE_DIR/uvhs-out"
   FPGA_BACKEND=uvhs
   UVHS_PLATFORM=V1
@@ -671,7 +717,7 @@ DURATION_SEC=$((END_EPOCH - START_EPOCH))
 MANIFEST_PATH="$STAGE_DIR/manifest.json"
 python3 - "$MANIFEST_PATH" "$HW_DAT" "$FPGA_HOST_BIN" "$NEMU_SO_STAGE" "$FRONTEND_LOG" "$BACKEND_LOG" "$LOG_DIR/time.log" "$METRICS_JSON" \
   "$BUNDLE_ID" "$DESIGN" "$CPU" "$BOARD_SLOT" "$UVHS_V1_GLOBAL_CLOCKS" \
-  "$DESIGN_SHA" "$DIFFTEST_SHA" "$ENV_SCRIPTS_SHA" "$BUILD_HOST" \
+  "$DESIGN_SHA" "$DIFFTEST_SHA" "$HOST_DIFFTEST_SHA" "$ENV_SCRIPTS_SHA" "$BUILD_HOST" \
   "$STARTED_AT" "$FINISHED_AT" "$DURATION_SEC" \
   "$XS_CONFIG" "$RTL_INCLUDE" "$UVHS_PNR_STRATEGY" "$UVHS_PNR_MAX_THREADS" "$UVHS_PNR_BIT_THREADS" \
   "$ANCHOR_DCP_USED" "$ANCHOR_PROMOTED" "$NEMU_FAST_REF" "$LOCK_WAIT_SEC" <<'PY'
@@ -680,11 +726,11 @@ import glob, hashlib, json, os, re, sys
 (
     manifest_path, hw_dat, fpga_host, nemu_so, fe_log, be_log, time_log, metrics_json,
     bundle_id, design, cpu, board_slot, global_clocks,
-    design_sha, difftest_sha, env_sha, build_host,
+    design_sha, difftest_sha, host_difftest_sha, env_sha, build_host,
     started_at, finished_at, duration_sec,
     xs_config, rtl_include, pnr_strategy, pnr_max_threads, pnr_bit_threads,
     anchor_used, anchor_promoted, nemu_fast_ref, lock_wait_sec,
-) = sys.argv[1:30]
+) = sys.argv[1:]
 
 def sha256_file(path):
     h = hashlib.sha256()
@@ -737,6 +783,7 @@ manifest = {
     "rtl_include": rtl_include,
     "design_sha": design_sha,
     "difftest_sha": difftest_sha,
+    "host_difftest_sha": host_difftest_sha,
     "env_scripts_sha": env_sha,
     "build_host": build_host,
     "started_at": started_at,

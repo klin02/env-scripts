@@ -136,6 +136,16 @@ uvhs-ethusb  B0.F2  B0.F2  on  link down       false  0000
         self.assertIn("p_off", a)
         self.assertEqual(len(a), 4)
 
+    def test_design_defaults_and_case_ref(self):
+        for design, slot in (("nutshell", "b0.f3"), ("boom", "b0.f2"), ("xs-v2", "b0.f3"), ("xs-v3", "b0.f2")):
+            args = run_suite.parse_args(["--design", design])
+            suite = json.loads(Path(args.suite).read_text())
+            self.assertEqual(suite["design"], design)
+            self.assertEqual(args.board_slot, slot)
+        suite = {"pool": [{"name": "custom", "image": "a", "nemu_so": "custom.so"}]}
+        cases = run_suite.select_cases(suite, "seed", 0, None, 2, False, False)
+        self.assertEqual([case.nemu_so for case in cases], ["custom.so", "custom.so"])
+
     def test_case_insensitive_good_trap(self):
         spec = run_suite.CaseSpec(name="perlbench", image="x", pass_regex=r"HIT GOOD TRAP")
         st, note = run_suite.classify_case_output(spec, 0, "Hit GOOD TRAP\n", False)
