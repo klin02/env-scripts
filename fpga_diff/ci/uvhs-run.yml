@@ -9,14 +9,16 @@ name: UVHS Board Regression
 on:
   workflow_dispatch:
     inputs:
+      env_scripts_ref:
+        description: klin02/env-scripts branch, tag or SHA
+        default: feat/uvhs-ci-unified
       design:
         description: Design key (xs-v2, xs-v3, nutshell, boom)
         required: true
         default: xs-v2
       board_slot:
-        description: Target VP1902 slot (b0.f3 or b0.f2)
+        description: Match the bundle slot (normally b0.f3 for nutshell/xs-v2, b0.f2 for boom/xs-v3)
         required: true
-        default: b0.f3
       bundle_id:
         description: Built bundle ID (or latest)
         required: true
@@ -47,6 +49,12 @@ jobs:
     runs-on: [self-hosted, uvhs-run]
     timeout-minutes: 360
     steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: klin02/env-scripts
+          ref: ${{ inputs.env_scripts_ref }}
+          path: env-scripts
+
       - name: Resolve run parameters
         id: params
         shell: bash
@@ -57,7 +65,7 @@ jobs:
           fi
           echo "seed=$SEED" >> "$GITHUB_OUTPUT"
           echo "run_id=gha-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "$GITHUB_OUTPUT"
-          echo "env_scripts_dir=/nfs/home/youkunlin/workspace/env-scripts" >> "$GITHUB_OUTPUT"
+          echo "env_scripts_dir=$GITHUB_WORKSPACE/env-scripts" >> "$GITHUB_OUTPUT"
 
       - name: Plan board regression suite
         shell: bash
