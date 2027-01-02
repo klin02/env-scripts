@@ -120,7 +120,7 @@ make uvhs UVHS_PLATFORM=V1 CPU=nutshell DIFFTEST_HOSTIF=GBUS CORE_DIR=/path/to/r
 # Promote a timing-closed checkpoint, verify via resolve, and run incremental PnR
 python3 uvhs/compilation/anchor_manager.py promote \
   --root /path/to/anchor-root --design nutshell --chip b0.f3 --tag golden \
-  --dcp <work>/hw.dat/Compile/PnR/B0/F3/vivado/Rundir/Strategy_*/bitstream/pnr_pre_wr_bit.dcp \
+  --dcp /path/to/work/hw.dat/Compile/PnR/B0/F3/vivado/Rundir/Task_strategy_0/bitstream/pnr_pre_wr_bit.dcp \
   --wns 0.275 --whs 0.010 --drc-errors 0
 python3 uvhs/compilation/anchor_manager.py resolve \
   --root /path/to/anchor-root --design nutshell --chip b0.f3 --vivado-version 2024.2
@@ -129,6 +129,13 @@ make uvhs UVHS_PLATFORM=V1 CPU=nutshell DIFFTEST_HOSTIF=GBUS CORE_DIR=/path/to/r
   UVHS_PNR_SKIP_UTIL=1 UVHS_PNR_INCR_DCP=/path/to/anchor-root/build/incr-anchors/nutshell/uvhs/b0.f3/active/pre_wr_bit.dcp \
   UVHS_PNR_INCR_MODE=RuntimeOptimized SUFFIX=incr
 ```
+
+CI pairs the single `bitstream/pnr_pre_wr_bit.dcp` under the selected slot
+with its own `Log/pnr_vivado.log` (`Task_strategy_0` or `Strategy_<name>`).
+Only a cold build with nonnegative WNS and WHS and zero DRC errors can
+promote an anchor. BOOM promotes by default but requires
+`UVHS_ENABLE_INCR_ANCHOR=1` for reuse. NutShell defaults to cold PnR without
+a DCP dump; XS enables both promotion and reuse.
 
 `RTL_INCLUDE` is optional. `uvhs` is the stable build entry point: it runs the
 frontend and backend in order, generates the per-FPGA bitstreams, and commits

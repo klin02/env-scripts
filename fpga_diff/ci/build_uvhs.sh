@@ -20,8 +20,13 @@ Environment variables:
   RAM_WAIT_TIMEOUT_SEC     Max seconds to wait for MIN_AVAIL_RAM_GB (default: 14400)
   ARTIFACT_REMOTE          Remote SSH host:root (default: hejian-1902:/rd_scratch/uvhs-ci)
   NFS_BUNDLE_ROOT          Shared NFS compact bundle root (default: /nfs/home/youkunlin/uvhs-ci/bundles)
-  ANCHOR_ROOT              Persistent local NVMe root for golden incremental PnR anchors (default: /var/tmp/uvhs-ci-anchors)
-  ANCHOR_ENABLE            0 | 1 (default: 1; resolves/injects & promotes golden anchors via anchor_manager.py)
+  ANCHOR_ROOT              Golden anchor root (XS: /var/tmp/uvhs-ci-anchors; NutShell: $WORK_ROOT/anchors;
+                           BOOM: /nfs/home/youkunlin/uvhs-ci/anchors)
+  ANCHOR_ENABLE            Set both resolve and promotion defaults (XS 1, NutShell 0, BOOM promote only)
+  UVHS_PNR_INCR_ENABLE     NutShell pilot default for resolve, promotion and DCP dump (0 | 1)
+  UVHS_ENABLE_INCR_ANCHOR  Resolve a golden checkpoint for incremental PnR (0 | 1)
+  UVHS_PROMOTE_ANCHOR      Promote a golden checkpoint after cold PnR (0 | 1)
+  UVHS_PNR_DISABLE_ACCEL   1 for baseline PnR without acceleration or anchors
   ANCHOR_VIVADO_VERSION    Vivado version checked on anchor resolve/promote (default: 2024.2)
   VIVADO_JOBS              Vivado parallel jobs (default: 8)
   UVHS_PNR_MAX_THREADS     PR #221 PnR thread cap (default: 8)
@@ -29,7 +34,7 @@ Environment variables:
   UVHS_PNR_BIT_THREADS     PR #221 write_device_image/report_drc thread cap (default: 8)
   UVHS_PNR_STRATEGY        PnR strategy (default: uv_placer_balance_slrs for XS, uv_high_fanout_explore for NutShell/BOOM)
   UVHS_PNR_SKIP_UTIL       0 | 1 (default: 1)
-  UVHS_PNR_DUMP_PRE_WR_BIT 0 | 1 (default: 1)
+  UVHS_PNR_DUMP_PRE_WR_BIT 0 | 1 (default: 0 for NutShell, 1 otherwise)
   UVHS_PNR_INCR_MODE       RuntimeOptimized | TimingClosure | Quick (default: RuntimeOptimized)
   XS_CONFIG                XiangShan Scala config (default: FpgaDiffKMHV2Config for xs-v2, FpgaDiffDefaultConfig for xs-v3)
   XS_ISSUE                 XiangShan --issue arg (default: E.b)
@@ -72,6 +77,7 @@ done
 SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 ENV_SCRIPTS_DIR=${ENV_SCRIPTS_DIR:-$(cd -- "$SCRIPT_DIR/../.." && pwd)}
 DESIGN=${DESIGN:-nutshell}
+WORK_ROOT=${WORK_ROOT:-/var/tmp/uvhs-ci-work}
 
 DEFAULT_SLOT=b0.f3
 DEFAULT_XS_CONFIG=""
@@ -80,17 +86,24 @@ DEFAULT_RTL_INCLUDE=""
 DEFAULT_NEMU_SO=""
 DEFAULT_DIFFTEST_REPO=""
 DEFAULT_DIFFTEST_REF=""
-DEFAULT_PNR_STRATEGY="uv_placer_balance_slrs"
+DEFAULT_ANCHOR_ROOT=/var/tmp/uvhs-ci-anchors
+DEFAULT_ANCHOR_RESOLVE=1
+DEFAULT_ANCHOR_PROMOTE=1
 
 case "$DESIGN" in
   nutshell)
     DEFAULT_CPU=nutshell
+    DEFAULT_ANCHOR_ROOT="$WORK_ROOT/anchors"
+    DEFAULT_ANCHOR_RESOLVE=${UVHS_PNR_INCR_ENABLE:-0}
+    DEFAULT_ANCHOR_PROMOTE=$DEFAULT_ANCHOR_RESOLVE
     DEFAULT_SLOT=b0.f3
     DEFAULT_PNR_STRATEGY="uv_high_fanout_explore"
     DEFAULT_MIN_AVAIL_RAM_GB=35
     ;;
   boom)
     DEFAULT_CPU=boom
+    DEFAULT_ANCHOR_ROOT=/nfs/home/youkunlin/uvhs-ci/anchors
+    DEFAULT_ANCHOR_RESOLVE=0
     DEFAULT_SLOT=b0.f2
     DEFAULT_PNR_STRATEGY="uv_high_fanout_explore"
     DEFAULT_MIN_AVAIL_RAM_GB=35
@@ -153,14 +166,14 @@ esac
 
 UVHS_V1_GLOBAL_CLOCKS=${UVHS_V1_GLOBAL_CLOCKS:-$DEFAULT_CLOCKS}
 FORCE_BUILD=${FORCE_BUILD:-0}
-WORK_ROOT=${WORK_ROOT:-/var/tmp/uvhs-ci-work}
 HEAVY_BUILD_LOCK=${HEAVY_BUILD_LOCK:-/var/tmp/uvhs-ci-heavy-build.lock}
 MIN_AVAIL_RAM_GB=${MIN_AVAIL_RAM_GB:-$DEFAULT_MIN_AVAIL_RAM_GB}
 RAM_WAIT_TIMEOUT_SEC=${RAM_WAIT_TIMEOUT_SEC:-14400}
 ARTIFACT_REMOTE=${ARTIFACT_REMOTE:-hejian-1902:/rd_scratch/uvhs-ci}
 NFS_BUNDLE_ROOT=${NFS_BUNDLE_ROOT:-/nfs/home/youkunlin/uvhs-ci/bundles}
-ANCHOR_ROOT=${ANCHOR_ROOT:-/var/tmp/uvhs-ci-anchors}
-ANCHOR_ENABLE=${ANCHOR_ENABLE:-1}
+ANCHOR_ROOT=${ANCHOR_ROOT:-$DEFAULT_ANCHOR_ROOT}
+UVHS_ENABLE_INCR_ANCHOR=${UVHS_ENABLE_INCR_ANCHOR:-${ANCHOR_ENABLE:-$DEFAULT_ANCHOR_RESOLVE}}
+UVHS_PROMOTE_ANCHOR=${UVHS_PROMOTE_ANCHOR:-${ANCHOR_ENABLE:-$DEFAULT_ANCHOR_PROMOTE}}
 ANCHOR_VIVADO_VERSION=${ANCHOR_VIVADO_VERSION:-2024.2}
 VIVADO_JOBS=${VIVADO_JOBS:-8}
 UVHS_PNR_MAX_THREADS=${UVHS_PNR_MAX_THREADS:-8}
@@ -168,8 +181,18 @@ UVHS_PNR_MAX_PROCESSES=${UVHS_PNR_MAX_PROCESSES:-}
 UVHS_PNR_BIT_THREADS=${UVHS_PNR_BIT_THREADS:-8}
 UVHS_PNR_STRATEGY=${UVHS_PNR_STRATEGY:-$DEFAULT_PNR_STRATEGY}
 UVHS_PNR_SKIP_UTIL=${UVHS_PNR_SKIP_UTIL:-1}
-UVHS_PNR_DUMP_PRE_WR_BIT=${UVHS_PNR_DUMP_PRE_WR_BIT:-1}
+UVHS_PNR_DUMP_PRE_WR_BIT=${UVHS_PNR_DUMP_PRE_WR_BIT:-$DEFAULT_ANCHOR_PROMOTE}
 UVHS_PNR_INCR_MODE=${UVHS_PNR_INCR_MODE:-RuntimeOptimized}
+if [[ "${UVHS_PNR_DISABLE_ACCEL:-0}" == 1 ]]; then
+  UVHS_PNR_MAX_THREADS=
+  UVHS_PNR_MAX_PROCESSES=
+  UVHS_PNR_BIT_THREADS=
+  UVHS_PNR_STRATEGY=
+  UVHS_PNR_SKIP_UTIL=0
+  UVHS_PNR_DUMP_PRE_WR_BIT=0
+  UVHS_ENABLE_INCR_ANCHOR=0
+  UVHS_PROMOTE_ANCHOR=0
+fi
 
 XS_CONFIG=${XS_CONFIG:-$DEFAULT_XS_CONFIG}
 XS_ISSUE=${XS_ISSUE:-E.b}
@@ -513,19 +536,19 @@ ANCHOR_MGR="$ENV_SCRIPTS_DIR/fpga_diff/uvhs/compilation/anchor_manager.py"
 ANCHOR_DCP_USED=""
 ANCHOR_PROMOTED=""
 
-# Resolve golden incremental anchor from persistent local NVMe if enabled and valid.
-if [[ "$ANCHOR_ENABLE" == "1" && -f "$ANCHOR_MGR" ]]; then
+# Resolve the golden incremental anchor for this design and slot.
+if [[ "$UVHS_ENABLE_INCR_ANCHOR" == 1 && ( "$DESIGN" != nutshell || "$FORCE_BUILD" != 1 ) ]]; then
   if resolve_out=$(python3 "$ANCHOR_MGR" resolve \
       --root "$ANCHOR_ROOT" \
       --design "$DESIGN" \
       --chip "$BOARD_SLOT" \
       --vivado-version "$ANCHOR_VIVADO_VERSION" 2>"$LOG_DIR/anchor-resolve.err"); then
-    ANCHOR_DCP_USED=$(python3 -c 'import json,sys; print(json.load(sys.stdin)["dcp"])' <<< "$resolve_out" 2>/dev/null || true)
-    if [[ -n "$ANCHOR_DCP_USED" && -f "$ANCHOR_DCP_USED" ]]; then
-      echo "INFO: using golden incremental anchor for $DESIGN/$BOARD_SLOT: $ANCHOR_DCP_USED (mode=$UVHS_PNR_INCR_MODE)"
-    else
-      ANCHOR_DCP_USED=""
-    fi
+    read -r ANCHOR_DCP_USED ANCHOR_SHA < <(python3 -c '
+import json, sys
+anchor = json.load(sys.stdin)
+print(anchor["dcp"], anchor["sha256"])
+' <<< "$resolve_out")
+    echo "INFO: using golden incremental anchor for $DESIGN/$BOARD_SLOT: $ANCHOR_DCP_USED (mode=$UVHS_PNR_INCR_MODE)"
   else
     echo "INFO: no valid golden anchor yet for $DESIGN/$BOARD_SLOT ($(tr '\n' ' ' < "$LOG_DIR/anchor-resolve.err")); running cold PnR"
   fi
@@ -573,6 +596,7 @@ fi
 if [[ -n "$ANCHOR_DCP_USED" ]]; then
   MAKE_UVHS_ARGS+=(
     UVHS_PNR_INCR_DCP="$ANCHOR_DCP_USED"
+    UVHS_PNR_INCR_SHA256="$ANCHOR_SHA"
     UVHS_PNR_INCR_MODE="$UVHS_PNR_INCR_MODE"
     UVHS_PNR_INCR_FPGA="$BOARD_SLOT"
   )
@@ -652,37 +676,52 @@ fi
 # Extract timing/DRC metrics and promote golden incremental anchor when eligible.
 METRICS_JSON="$STAGE_DIR/metrics.json"
 python3 - "$BACKEND_LOG" "$HW_DAT" "$BOARD_SLOT" "$METRICS_JSON" <<'PY'
-import glob, json, os, re, sys
-be_log, hw_dat, slot, out_json = sys.argv[1:5]
-be_text = open(be_log, encoding="utf-8", errors="replace").read() if os.path.isfile(be_log) else ""
+import json, re, sys
+from pathlib import Path
+
+be_log, hw_dat, slot, out_json = sys.argv[1:]
+be_text = Path(be_log).read_text(errors="replace")
 b, f = slot.upper().split(".")
-pnr_dir_pat = os.path.join(hw_dat, "Compile", "PnR", b, f, "vivado", "Rundir", "Strategy_*")
-dcps = sorted(glob.glob(os.path.join(pnr_dir_pat, "bitstream", "pnr_pre_wr_bit.dcp")))
-pnr_logs = sorted(glob.glob(os.path.join(pnr_dir_pat, "Log", "pnr_vivado.log")))
-pnr_text = open(pnr_logs[-1], encoding="utf-8", errors="replace").read() if pnr_logs else ""
+slot_dir = Path(hw_dat) / "Compile" / "PnR" / b / f
+# VP1902 uses Task_strategy_0 as well as Strategy_<name>. Never combine
+# a checkpoint from one strategy with another strategy's Vivado log.
+dcps = list(slot_dir.rglob("bitstream/pnr_pre_wr_bit.dcp"))
+if len(dcps) > 1:
+    sys.exit(f"Expected a single PnR strategy for {slot}, found {dcps}")
+if dcps:
+    pnr_log = dcps[0].parents[1] / "Log" / "pnr_vivado.log"
+else:
+    pnr_logs = list(slot_dir.rglob("Log/pnr_vivado.log"))
+    pnr_log = pnr_logs[0] if len(pnr_logs) == 1 else None
+pnr_text = pnr_log.read_text(errors="replace") if pnr_log and pnr_log.is_file() else ""
 combined = be_text + "\n" + pnr_text
 
-wns_m = re.findall(r"\(WNS:\s*([+-]?[0-9]+(?:\.[0-9]+)?)\)", be_text)
-if not wns_m:
-    wns_m = re.findall(r"\bWNS(?:\(ns\))?[:=\s]+([+-]?[0-9]+(?:\.[0-9]+)?)", combined)
-tns_m = re.findall(r"\bTNS(?:\(ns\))?[:=\s]+([+-]?[0-9]+(?:\.[0-9]+)?)", combined)
-whs_m = re.findall(r"\bWHS(?:\(ns\))?[:=\s]+([+-]?[0-9]+(?:\.[0-9]+)?)", combined)
-drc_m = re.findall(r"report_drc.*?([0-9]+)\s+errors?", combined, re.IGNORECASE | re.DOTALL)
-if not drc_m:
-    drc_m = re.findall(r"\bDRC\s+errors?[:=\s]+([0-9]+)", combined, re.IGNORECASE)
+number = r"([+-]?\d+(?:\.\d+)?)"
+metric = r"\b{}(?:\(ns\))?[ \t:=|]+" + number
+slacks = {key: re.findall(metric.format(key), combined) for key in ("WNS", "TNS", "WHS")}
+# The post-route summary lists two endpoint counts between TNS and WHS.
+summary = re.findall(
+    r"WNS\(ns\).*TNS\(ns\).*WHS\(ns\).*\n[- \t]+\n\s*"
+    rf"{number}\s+{number}\s+\d+\s+\d+\s+{number}", pnr_text)
+if summary:
+    for key, value in zip(("WNS", "TNS", "WHS"), summary[-1]):
+        slacks[key].append(value)
+# Preserve UVHS's final signoff WNS in preference to intermediate Vivado values.
+slacks["WNS"].extend(re.findall(r"\(WNS:\s*" + number + r"\)", be_text))
+drc_m = re.findall(r"\bDRC\s+(?:errors?|violations?)[:= \t]+(\d+)", combined, re.I)
+drc_m += re.findall(r"(?:\bDRC finished|\breport_drc\b).*?(\d+)\s+errors?\b", combined, re.I)
+drc_m += re.findall(r"report_drc completed.*\n[^\n]*?\b(\d+)\s+errors?\b", combined, re.I)
 
 data = {
-    "wns_ns": float(wns_m[-1]) if wns_m else None,
-    "tns_ns": float(tns_m[-1]) if tns_m else None,
-    "whs_ns": float(whs_m[-1]) if whs_m else None,
-    "drc_errors": int(drc_m[-1]) if drc_m else None,
-    "pre_wr_bit_dcp": dcps[-1] if dcps else "",
+    **{key.lower() + "_ns": float(vals[-1]) if vals else None for key, vals in slacks.items()},
+    "drc_errors": max(map(int, drc_m)) if drc_m else None,
+    "pre_wr_bit_dcp": str(dcps[0]) if dcps else "",
 }
 with open(out_json, "w", encoding="utf-8") as fh:
     json.dump(data, fh, indent=2)
 PY
 
-if [[ "$ANCHOR_ENABLE" == "1" && -f "$ANCHOR_MGR" ]]; then
+if [[ "$UVHS_PROMOTE_ANCHOR" == 1 && "$UVHS_PNR_DUMP_PRE_WR_BIT" == 1 && -z "$ANCHOR_DCP_USED" ]]; then
   read -r PROM_DCP PROM_WNS PROM_WHS PROM_DRC < <(python3 -c '
 import json, sys
 m = json.load(open(sys.argv[1]))
@@ -700,7 +739,7 @@ print(m["pre_wr_bit_dcp"] or "-", m["wns_ns"] if m["wns_ns"] is not None else "-
         --wns "$PROM_WNS" \
         --whs "$PROM_WHS" \
         --drc-errors "$PROM_DRC" 2>&1); then
-      ANCHOR_PROMOTED=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["active"])' "$prom_out" 2>/dev/null || echo "promoted")
+      ANCHOR_PROMOTED=$(python3 -c 'import json,sys; print(json.loads(sys.argv[1])["active"])' "$prom_out")
       echo "INFO: promoted golden anchor for $DESIGN/$BOARD_SLOT: $ANCHOR_PROMOTED"
     else
       echo "INFO: skipped anchor promotion (non-golden or gated): $prom_out"
